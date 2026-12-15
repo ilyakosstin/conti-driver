@@ -1,0 +1,10 @@
+services:
+  conti:
+    volumes:
+      - type: bind
+        source: ./local/github-token
+        target: /run/conti-github-token
+        read_only: true
+        bind:
+          create_host_path: false
+    tmpfs: ["/run/conti-github:mode=0750"]

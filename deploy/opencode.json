@@ -1,0 +1,9 @@
+{
+  "autoupdate": false,
+  "instructions": ["/var/lib/conti-opencode/AGENTS.md"],
+  "permissions": [
+    {"action": "shell", "resource": "*", "effect": "allow"},
+    {"action": "shell", "resource": "git push", "effect": "deny"},
+    {"action": "shell", "resource": "git push *", "effect": "deny"}
+  ]
+}

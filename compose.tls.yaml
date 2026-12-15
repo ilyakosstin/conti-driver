@@ -1,0 +1,8 @@
+services:
+  conti:
+    environment:
+      TLS_CERT: /run/conti-tls/cert.pem
+      TLS_KEY: /run/conti-tls/key.pem
+    volumes:
+      - ./local/tls/cert.pem:/run/conti-tls/cert.pem:ro
+      - ./local/tls/key.pem:/run/conti-tls/key.pem:ro

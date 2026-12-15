@@ -1,0 +1,63 @@
+name: conti-driver
+
+services:
+  conti:
+    image: ${CONTI_IMAGE:-conti-driver:local}
+    build:
+      context: .
+      args:
+        OPENCODE_VERSION: "${OPENCODE_VERSION:-2.5.1}"
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 15s
+    cpus: "${CONTI_CPUS:-0.75}"
+    mem_limit: "${CONTI_MEMORY:-480m}"
+    memswap_limit: "${CONTI_MEMORY_SWAP:-640m}"
+    pids_limit: 256
+    security_opt: [no-new-privileges:true]
+    env_file:
+      - local/beta-provider.env
+      - local/beta-user.env
+      - local/gateway.env
+      - local/beta-opencode.env
+    environment:
+      PUBLIC_HOST: "${PUBLIC_HOST:-localhost}"
+      PUBLIC_SCHEME: "${PUBLIC_SCHEME:-http}"
+      PANEL_PORT: "${PANEL_PORT:-8080}"
+      BETA_PORT: "${BETA_PORT:-8082}"
+      OPENCODE_ORIGIN: "${OPENCODE_ORIGIN:-${PUBLIC_SCHEME:-http}://${PUBLIC_HOST:-localhost}:${BETA_PORT:-8082}}"
+      MALLOC_ARENA_MAX: "2"
+    ports:
+      - "127.0.0.1:${PANEL_BIND_PORT:-8080}:8080"
+      - "127.0.0.1:${BETA_BIND_PORT:-8082}:8082"
+    volumes:
+      - user-settings:/var/lib/conti-settings
+      - beta-projects:/workspace
+      - beta-agent:/home/conti
+      - beta-config:/var/lib/conti-opencode
+      - beta-root:/root
+      - beta-runs:/var/lib/conti
+      - ./local/beta-remotes.json:/etc/conti/remotes.json:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          test -S /sockets/runner.sock &&
+          printf 'user = "opencode:%s"\n' "$${OPENCODE_PASSWORD}" |
+          curl --config - -fsS --max-time 2
+          http://127.0.0.1:4096/api/info >/dev/null
+      interval: 15s
+      timeout: 4s
+      start_period: 30s
+      retries: 4
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+
+volumes:
+  user-settings:
+  beta-projects:
+  beta-agent:
+  beta-config:
+  beta-root:
+  beta-runs:
