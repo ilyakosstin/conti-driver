@@ -42,7 +42,7 @@ function modelPayload(model) {
 function ModelEditor({ model, change, remove, canRemove }) {
   return <section className="settings-model">
     <div className="settings-fields">
-      <label>ID модели в OpenCode<input required pattern="[a-z0-9][a-z0-9_\\-]{0,62}" value={model.id}
+      <label>ID модели в OpenCode<input required pattern="[a-z0-9][a-z0-9_.\\-]{0,62}" value={model.id}
         onChange={event => change('id', event.target.value)} placeholder="coder" /></label>
       <label>ID модели в API<input required value={model.modelID}
         onChange={event => change('modelID', event.target.value)} placeholder="org/model" /></label>

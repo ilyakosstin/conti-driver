@@ -36,27 +36,18 @@ fi
 
 setpriv --reuid=conti-web --regid=conti-web --init-groups -- conti &
 gateway_pid=$!
-unset JWT_KEY BETA_LOGIN BETA_PASSWORD
+unset JWT_KEY BETA_LOGIN BETA_PASSWORD ROUTERAI_API_KEY
 
 conti runner &
 runner_pid=$!
-(
-    export HOME=/home/conti OPENCODE_CONFIG="$managed/opencode.json" OPENCODE_DISABLE_AUTOUPDATE=true
-    cd /home/conti/default
-    exec setpriv --reuid=conti --regid=conti --init-groups -- \
-        opencode serve --hostname 127.0.0.1 --port 4096 --cors "$OPENCODE_ORIGIN"
-) &
-agent_pid=$!
-
 shutdown() {
     trap '' TERM INT
-    kill -TERM "$gateway_pid" "$runner_pid" "$agent_pid" 2>/dev/null || true
+    kill -TERM "$gateway_pid" "$runner_pid" 2>/dev/null || true
     wait "$gateway_pid" || true
     wait "$runner_pid" || true
-    wait "$agent_pid" || true
 }
 trap 'shutdown; exit 0' TERM INT
 status=0
-wait -n "$gateway_pid" "$runner_pid" "$agent_pid" || status=$?
+wait -n "$gateway_pid" "$runner_pid" || status=$?
 shutdown
 exit "$status"

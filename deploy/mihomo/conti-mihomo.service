@@ -1,0 +1,25 @@
+[Unit]
+Description=Mihomo outbound proxy for Conti Driver
+Wants=network-online.target
+Requires=docker.service
+After=network-online.target docker.service
+PartOf=docker.service
+
+[Service]
+User=conti-mihomo
+Group=conti-mihomo
+StateDirectory=conti-mihomo
+StateDirectoryMode=0700
+ExecStartPre=/usr/local/bin/mihomo -t -d /var/lib/conti-mihomo -f /etc/conti-mihomo/config.yaml
+ExecStartPre=+/usr/local/libexec/conti-mihomo-network start
+ExecStart=/usr/local/bin/mihomo -d /var/lib/conti-mihomo -f /etc/conti-mihomo/config.yaml
+ExecStopPost=+/usr/local/libexec/conti-mihomo-network stop
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

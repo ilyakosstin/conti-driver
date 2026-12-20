@@ -1,0 +1,21 @@
+[Unit]
+Description=Redirect Conti Driver web requests to Happ SOCKS
+Requires=docker.service conti-happ.service
+After=docker.service conti-happ.service
+PartOf=docker.service conti-happ.service
+Conflicts=conti-mihomo.service
+After=conti-mihomo.service
+
+[Service]
+DynamicUser=true
+RuntimeDirectory=conti-happ-egress
+RuntimeDirectoryMode=0755
+ExecStartPre=+/usr/local/libexec/conti-happ-network start
+ExecStart=/usr/sbin/redsocks -c /run/conti-happ-egress/redsocks.conf
+ExecStopPost=+/usr/local/libexec/conti-happ-network stop
+NoNewPrivileges=true
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

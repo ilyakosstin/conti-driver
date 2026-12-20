@@ -131,3 +131,15 @@ select {
 .advanced-settings summary { cursor: pointer; }
 .settings-submit { display: grid; gap: .75rem; }
 .sync-status { color: var(--muted); font-size: .85rem; }
+.service-switch { display: inline-flex; align-items: center; gap: .4rem; cursor: pointer; }
+.service-switch input {
+  appearance: none; width: 2rem; height: 1.12rem; margin: 0; padding: 0 .14rem;
+  display: grid; align-items: center; border-radius: 1rem; background: #222533; cursor: inherit;
+}
+.service-switch input::before { content: ''; width: .68rem; height: .68rem; border-radius: 50%; background: var(--muted); }
+.service-switch input:checked { justify-items: end; border-color: var(--green); }
+.service-switch input:checked::before { background: var(--green); }
+.service-switch input:disabled { opacity: .5; cursor: default; }
+.service-details { margin-top: .55rem; font-size: .82rem; color: var(--muted); }
+.service-details summary { width: fit-content; color: var(--accent); text-decoration: underline; cursor: pointer; }
+.service-details p { margin-top: .4rem; }

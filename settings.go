@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"sync"
@@ -19,6 +21,9 @@ import (
 const settingsLimit = 256 << 10
 
 var settingsID = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
+var modelSettingsID = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,62}$`)
+
+const routerAIProviderID = "routerai"
 
 type modelSettings struct {
 	ID       string          `json:"id"`
@@ -47,8 +52,10 @@ type agentInstructions struct {
 	Data        string `json:"data"`
 }
 
-const contiGitHubInstructions = "Аккаунт GitHub conti-cat создан специально для тебя. Свободно используй его для работы в пределах разрешений токена.\n\n" +
-	"Команды gh и Git по HTTPS получают токен автоматически. Если нужен прямой доступ к токену, он доступен в контейнере по пути `/run/conti-github/token`. Храни его значение в секрете."
+//go:embed defaults/conti-github.md
+var defaultGitHubInstructions string
+
+var contiGitHubInstructions = strings.TrimSpace(defaultGitHubInstructions)
 
 type settingsSnapshot struct {
 	Revision     int64              `json:"revision"`
@@ -92,11 +99,70 @@ func openSettings(path string) (*settingsStore, error) {
 			document BLOB NOT NULL
 		);
 		INSERT OR IGNORE INTO user_settings VALUES (1, 0, '{"agents":"","providers":[]}');
+		CREATE TABLE IF NOT EXISTS provider_bootstrap (
+			id TEXT PRIMARY KEY
+		);
 	`)
 	if err != nil {
 		return nil, err
 	}
 	return &settingsStore{db: db, notify: make(chan struct{}, 1)}, nil
+}
+
+func (s *settingsStore) seedRouterAI(ctx context.Context, path, key string) error {
+	if strings.TrimSpace(key) == "" {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	marker, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO provider_bootstrap VALUES (?)", routerAIProviderID)
+	if err != nil {
+		return err
+	}
+	added, err := marker.RowsAffected()
+	if err != nil || added == 0 {
+		return err
+	}
+	snapshot, err := readSettings(ctx, tx)
+	if err != nil {
+		return err
+	}
+	for _, current := range snapshot.Providers {
+		if current.ID == routerAIProviderID {
+			return tx.Commit()
+		}
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var provider providerSettings
+	if err := json.Unmarshal(raw, &provider); err != nil {
+		return err
+	}
+	if provider.ID != routerAIProviderID {
+		return errors.New("invalid default RouterAI provider ID")
+	}
+	provider.APIKey = key
+	snapshot.Providers = append(snapshot.Providers, provider)
+	if err := validateSettings(&snapshot, settingsSnapshot{}); err != nil {
+		return err
+	}
+	snapshot.Revision++
+	document, err := json.Marshal(snapshot)
+	if err != nil {
+		return err
+	}
+	if len(document) > settingsLimit {
+		return errors.New("settings exceed 256 KiB after importing RouterAI")
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE user_settings SET revision = ?, document = ? WHERE id = 1", snapshot.Revision, document); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func readSettings(ctx context.Context, db interface {
@@ -163,7 +229,7 @@ func validateSettings(next *settingsSnapshot, previous settingsSnapshot) error {
 			m := &p.Models[j]
 			m.ModelID = strings.TrimSpace(m.ModelID)
 			m.Name = strings.TrimSpace(m.Name)
-			if !settingsID.MatchString(m.ID) || models[m.ID] || m.ModelID == "" || len(m.ModelID) > 300 ||
+			if !modelSettingsID.MatchString(m.ID) || models[m.ID] || m.ModelID == "" || len(m.ModelID) > 300 ||
 				len(m.Name) > 200 || m.Context < 1 || m.Output < 1 || m.Output > m.Context ||
 				m.Input < 0 || m.Input > m.Context {
 				return fmt.Errorf("Проверьте ID и лимиты модели %q у %s", m.ID, p.Name)

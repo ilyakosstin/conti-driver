@@ -1,0 +1,20 @@
+[Unit]
+Description=Happ local proxy for Conti Driver
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=conti-happ
+Group=conti-happ
+StateDirectory=conti-happ
+StateDirectoryMode=0700
+RuntimeDirectory=conti-happ
+RuntimeDirectoryMode=0700
+Environment=HOME=/var/lib/conti-happ
+Environment=XDG_RUNTIME_DIR=/run/conti-happ
+ExecStart=/usr/bin/xvfb-run -n 94 -f /run/conti-happ/Xauthority -s "-screen 0 1280x900x24 -nolisten tcp" /usr/bin/dbus-run-session -- /usr/local/libexec/conti-happ-session
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

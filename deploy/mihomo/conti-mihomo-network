@@ -1,0 +1,46 @@
+#!/bin/bash
+set -euo pipefail
+
+table=conti_mihomo
+port=17890
+
+case "${1:-}" in
+    start)
+        read -r driver ipv6 id bridge <<<"$(docker network inspect --format \
+            '{{.Driver}} {{.EnableIPv6}} {{.Id}} {{with index .Options "com.docker.network.bridge.name"}}{{.}}{{end}}' \
+            conti-driver_default)"
+        bridge=${bridge:-br-${id:0:12}}
+        if [[ "$driver" != bridge || "$ipv6" != false || ! "$bridge" =~ ^[[:alnum:]_.-]{1,15}$ ]]; then
+            echo 'Conti Driver must use an IPv4 Docker bridge.' >&2
+            exit 1
+        fi
+        ip link show dev "$bridge" >/dev/null
+        nft -f - <<EOF
+add table inet $table
+flush table inet $table
+table inet $table {
+    chain prerouting {
+        type nat hook prerouting priority dstnat - 5; policy accept;
+        iifname "$bridge" ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/3 } return
+        iifname "$bridge" fib daddr type local return
+        iifname "$bridge" meta nfproto ipv4 tcp dport { 80, 443, 8080, 8443 } counter redirect to :$port
+    }
+
+    chain input {
+        type filter hook input priority filter - 5; policy accept;
+        iifname "$bridge" tcp dport $port ct status dnat return
+        tcp dport $port drop
+    }
+}
+EOF
+        ;;
+    stop)
+        if nft list table inet "$table" >/dev/null 2>&1; then
+            nft delete table inet "$table"
+        fi
+        ;;
+    *)
+        echo "Usage: $0 start|stop" >&2
+        exit 2
+        ;;
+esac

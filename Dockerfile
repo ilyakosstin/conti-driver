@@ -14,6 +14,7 @@ WORKDIR /build
 COPY go.mod go.sum ./
 RUN go mod download
 COPY *.go ./
+COPY defaults/ ./defaults/
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/conti .
 
 FROM node AS opencode-cli
@@ -49,9 +50,10 @@ RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
 COPY --from=opencode-cli /out/opencode /usr/local/bin/opencode
 COPY --from=backend /out/conti /usr/local/bin/conti
 COPY --from=frontend /build/dist /srv/www
-ENV WEB_DIST=/srv/www
+ENV WEB_DIST=/srv/www \
+    OPENCODE_CONFIG=/var/lib/conti-opencode/opencode.json
 COPY deploy/worker.sh /usr/local/bin/conti-worker
 COPY --chmod=0755 deploy/github-cli.sh /usr/local/bin/gh
-COPY deploy/opencode.json /etc/conti/opencode.json
+COPY deploy/opencode.json deploy/routerai.json /etc/conti/
 WORKDIR /workspace
 ENTRYPOINT ["/bin/bash", "/usr/local/bin/conti-worker"]

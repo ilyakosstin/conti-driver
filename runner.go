@@ -47,6 +47,7 @@ type journal struct {
 	mu       sync.Mutex
 	db       *sql.DB
 	settings *workerSettings
+	opencode *openCodeService
 	root     string
 	runs     map[string]run
 	active   map[string]*activeRun
@@ -276,6 +277,7 @@ func (j *journal) startManual(w http.ResponseWriter, r *http.Request) {
 		cmd.Env = []string{
 			"HOME=/home/conti", "USER=conti", "LOGNAME=conti", "SHELL=/bin/bash",
 			"PATH=" + os.Getenv("PATH"), "LANG=C.UTF-8",
+			"OPENCODE_CONFIG=" + openCodeConfig,
 		}
 	}
 	if err := j.start(record, cmd); err != nil {
@@ -389,6 +391,10 @@ func localListener(path string, dirMode, socketMode os.FileMode, group int) (net
 func (j *journal) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	if j.opencode != nil {
+		mux.HandleFunc("GET /opencode", j.opencode.handle)
+		mux.HandleFunc("PUT /opencode", j.opencode.handle)
+	}
 	mux.HandleFunc("GET /runs", func(w http.ResponseWriter, _ *http.Request) { j.list(w, false) })
 	mux.HandleFunc("POST /runs", j.startManual)
 	if j.settings != nil {
@@ -412,7 +418,12 @@ func runWorker() error {
 		return err
 	}
 	defer j.db.Close()
-	j.settings = &workerSettings{applied: -1, dir: "/var/lib/conti-opencode", base: "/etc/conti/opencode.json"}
+	j.opencode, err = newOpenCodeService(j.root)
+	if err != nil {
+		return err
+	}
+	defer j.opencode.close()
+	j.settings = &workerSettings{applied: -1, dir: "/var/lib/conti-opencode", base: "/etc/conti/opencode.json", reload: j.opencode.reload}
 	admin, err := localListener(env("RUNNER_SOCKET", "/sockets/runner.sock"), 0750, 0660, 10001)
 	if err != nil {
 		return err
@@ -433,6 +444,11 @@ func runWorker() error {
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()
+	j.opencode.mu.Lock()
+	if j.opencode.enabled {
+		j.opencode.startLocked()
+	}
+	j.opencode.mu.Unlock()
 	select {
 	case err := <-results:
 		return err

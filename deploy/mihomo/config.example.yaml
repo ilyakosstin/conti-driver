@@ -1,0 +1,31 @@
+mode: rule
+log-level: info
+ipv6: false
+find-process-mode: "off"
+
+listeners:
+  - name: conti-docker
+    type: redir
+    listen: 172.18.0.1 # Gateway of the conti-driver_default Docker bridge
+    port: 17890
+
+sniffer:
+  enable: true
+  force-dns-mapping: true
+  sniff:
+    HTTP:
+      ports: [80, 8080-8880]
+    TLS:
+      ports: [443, 8443]
+
+proxy-groups:
+  - name: OpenAI
+    type: select
+    proxies: [DIRECT]
+
+rules:
+  - DOMAIN-SUFFIX,openai.com,OpenAI
+  - DOMAIN-SUFFIX,chatgpt.com,OpenAI
+  - DOMAIN-SUFFIX,oaistatic.com,OpenAI
+  - DOMAIN-SUFFIX,oaiusercontent.com,OpenAI
+  - MATCH,DIRECT

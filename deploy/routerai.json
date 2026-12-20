@@ -1,0 +1,17 @@
+{
+  "id": "routerai",
+  "name": "RouterAI",
+  "baseURL": "https://routerai.ru/api/v1",
+  "protocol": "chat",
+  "models": [
+    {
+      "id": "deepseek-v4.1-flash-1017",
+      "modelID": "deepseek/deepseek-v4.1-flash-1017",
+      "name": "DeepSeek V4.1 Flash 1017",
+      "context": 1048576,
+      "output": 393000,
+      "tools": true,
+      "vision": true
+    }
+  ]
+}

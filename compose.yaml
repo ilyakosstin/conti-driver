@@ -30,6 +30,7 @@ services:
     ports:
       - "127.0.0.1:${PANEL_BIND_PORT:-8080}:8080"
       - "127.0.0.1:${BETA_BIND_PORT:-8082}:8082"
+      - "127.0.0.1:${PREVIEW_BIND_PORT:-13000}:3000"
     volumes:
       - user-settings:/var/lib/conti-settings
       - beta-projects:/workspace
@@ -42,10 +43,8 @@ services:
       test:
         - CMD-SHELL
         - >-
-          test -S /sockets/runner.sock &&
-          printf 'user = "opencode:%s"\n' "$${OPENCODE_PASSWORD}" |
-          curl --config - -fsS --max-time 2
-          http://127.0.0.1:4096/api/info >/dev/null
+          curl -fsS --max-time 2 --unix-socket /sockets/runner.sock
+          http://runner/health >/dev/null
       interval: 15s
       timeout: 4s
       start_period: 30s

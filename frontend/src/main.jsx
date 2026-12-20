@@ -193,6 +193,53 @@ function SessionCleanup({ base, report }) {
   </details>;
 }
 
+const openCodeLabels = {
+  ready: 'доступен',
+  disabled: 'выключен',
+  starting: 'запускается',
+  stopping: 'останавливается',
+  failed: 'завершился с ошибкой',
+  unavailable: 'недоступен',
+  unknown: 'недоступен',
+};
+
+function OpenCodeControls({ space, base, onChange, report }) {
+  const [busy, setBusy] = useState(false);
+  const state = space?.openCodeState;
+  const [detailsOpen, setDetailsOpen] = useState(() => location.hash === '#opencode-details');
+
+  async function toggle(enabled) {
+    setBusy(true);
+    report('');
+    try {
+      onChange(await api(base + '/opencode', 'PUT', { enabled }));
+    } catch (error) {
+      report(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <>
+    <div className="services">
+      <Status ok={space?.openCode}>OpenCode {openCodeLabels[state] || 'проверяется'}</Status>
+      <label className="service-switch">
+        <input type="checkbox" role="switch" aria-label="Включить OpenCode"
+          checked={!!space?.openCodeEnabled}
+          disabled={busy || !state || state === 'unknown' || state === 'stopping'}
+          onChange={event => toggle(event.target.checked)} />
+        Включён
+      </label>
+      <Status ok={space?.runner}>Исполнитель {space ? space.runner ? 'доступен' : 'недоступен' : 'проверяется'}</Status>
+    </div>
+    {space?.openCodeDetail && <details id="opencode-details" className="service-details" open={detailsOpen}
+      onToggle={event => setDetailsOpen(event.currentTarget.open)}>
+      <summary>Посмотреть причину</summary>
+      <p>{space.openCodeDetail}</p>
+    </details>}
+  </>;
+}
+
 function Dashboard({ user, onLogout }) {
   const [settingsOpen, setSettingsOpen] = useState(() => new URLSearchParams(location.search).get('view') === 'settings');
   const [commandUser, setCommandUser] = useState('conti');
@@ -206,6 +253,7 @@ function Dashboard({ user, onLogout }) {
   const [problem, setProblem] = useState('');
   const [busy, setBusy] = useState('');
   const [refresh, setRefresh] = useState(0);
+  const [spaceRefresh, setSpaceRefresh] = useState(0);
   const base = '/workspaces/beta';
   const space = spaces[0];
   const pending = pushes.filter(item => item.status === 'pending');
@@ -240,7 +288,7 @@ function Dashboard({ user, onLogout }) {
     }
     read();
     return () => { alive = false; clearTimeout(timer); };
-  }, []);
+  }, [spaceRefresh]);
   useEffect(() => {
     let alive = true;
     let timer;
@@ -311,10 +359,10 @@ function Dashboard({ user, onLogout }) {
       <section className="panel workspace">
         <div>
           <h1>Рабочее пространство</h1>
-          <div className="services">
-            <Status ok={space?.openCode}>OpenCode {space ? space.openCode ? 'доступен' : 'недоступен' : 'проверяется'}</Status>
-            <Status ok={space?.runner}>Исполнитель {space ? space.runner ? 'доступен' : 'недоступен' : 'проверяется'}</Status>
-          </div>
+          <OpenCodeControls space={space} base={base} report={setProblem} onChange={status => {
+            setSpaces(previous => previous.map(item => item.id === space.id ? { ...item, ...status } : item));
+            setSpaceRefresh(value => value + 1);
+          }} />
         </div>
         {space?.openCode && <a className="primary link-button" href={space.webUrl} target="_blank" rel="noopener noreferrer">Открыть OpenCode <span aria-hidden="true">↗</span></a>}
       </section>

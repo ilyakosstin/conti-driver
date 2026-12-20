@@ -94,6 +94,46 @@ func TestModelConfigPreservesAdvancedOptions(t *testing.T) {
 	}
 }
 
+func TestRouterAIBootstrapPreservesPanelSettings(t *testing.T) {
+	ctx := context.Background()
+	store, err := openSettings(filepath.Join(t.TempDir(), "settings.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.db.Close()
+	if _, err := store.db.Exec(`UPDATE user_settings SET revision = 4, document = '{"agents":"User preferences","providers":[]}'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.seedRouterAI(ctx, "deploy/routerai.json", "routerai-test-key"); err != nil {
+		t.Fatal(err)
+	}
+	first, err := readSettings(ctx, store.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Revision != 5 || first.agentInstructions().Data != "User preferences" || len(first.Providers) != 1 {
+		t.Fatal("bootstrap did not preserve existing settings")
+	}
+	provider := first.Providers[0]
+	if provider.ID != routerAIProviderID || provider.APIKey != "routerai-test-key" ||
+		len(provider.Models) != 1 || provider.Models[0].ID != "deepseek-v4.1-flash-1017" {
+		t.Fatal("bootstrap did not load the RouterAI provider and model")
+	}
+	if _, err := store.db.Exec(`UPDATE user_settings SET revision = 6, document = '{"providers":[]}'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.seedRouterAI(ctx, "deploy/routerai.json", "routerai-test-key"); err != nil {
+		t.Fatal(err)
+	}
+	second, err := readSettings(ctx, store.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Revision != 6 || len(second.Providers) != 0 {
+		t.Fatal("bootstrap restored a provider removed in the panel")
+	}
+}
+
 func TestManualCommandRejectsUnknownUser(t *testing.T) {
 	j, err := loadJournal(t.TempDir(), nil)
 	if err != nil {

@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"log"
 	"net"
@@ -136,20 +137,22 @@ func unixClient(path string) *http.Client {
 	}}
 }
 
-func ready(ctx context.Context, client *http.Client, endpoint, password string) bool {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+func workspaceOpenCodeStatus(ctx context.Context, space workspace) (openCodeStatus, bool) {
+	status := openCodeStatus{State: "unknown", Detail: "Исполнитель недоступен. Не удалось проверить процесс OpenCode."}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://runner/opencode", nil)
+	res, err := space.runner.Do(req)
 	if err != nil {
-		return false
-	}
-	if password != "" {
-		req.SetBasicAuth("opencode", password)
-	}
-	res, err := client.Do(req)
-	if err != nil {
-		return false
+		return status, false
 	}
 	defer res.Body.Close()
-	return res.StatusCode == http.StatusOK
+	var current openCodeStatus
+	if res.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&current) != nil {
+		status.Detail = fmt.Sprintf("Не удалось получить состояние OpenCode от исполнителя (HTTP %d).", res.StatusCode)
+		return status, true
+	}
+	return current, true
 }
 
 func panel(a *auth, workspaces []workspace, dist string) http.Handler {
@@ -173,24 +176,17 @@ func panel(a *auth, workspaces []workspace, dist string) http.Handler {
 	mux.HandleFunc("GET /api/workspaces", func(w http.ResponseWriter, r *http.Request) {
 		type status struct {
 			workspace
-			OpenCode bool `json:"openCode"`
-			Runner   bool `json:"runner"`
+			openCodeStatus
+			Runner bool `json:"runner"`
 		}
 		statuses := make([]status, len(workspaces))
 		var group sync.WaitGroup
-		client := &http.Client{Timeout: 2 * time.Second}
 		for i, space := range workspaces {
 			statuses[i].workspace = space
-			group.Add(2)
+			group.Add(1)
 			go func() {
 				defer group.Done()
-				statuses[i].OpenCode = ready(r.Context(), client, space.web.String()+"/api/info", space.password)
-			}()
-			go func() {
-				defer group.Done()
-				ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-				defer cancel()
-				statuses[i].Runner = ready(ctx, space.runner, "http://runner/health", "")
+				statuses[i].openCodeStatus, statuses[i].Runner = workspaceOpenCodeStatus(r.Context(), space)
 			}()
 		}
 		group.Wait()
@@ -232,7 +228,7 @@ func panel(a *auth, workspaces []workspace, dist string) http.Handler {
 
 func forwardRunner(w http.ResponseWriter, r *http.Request, space workspace) {
 	path := r.PathValue("path")
-	if !strings.HasPrefix(path, "runs") && !strings.HasPrefix(path, "pushes") {
+	if (path != "opencode" || r.Method != http.MethodPut) && !strings.HasPrefix(path, "runs") && !strings.HasPrefix(path, "pushes") {
 		fail(w, http.StatusNotFound, "Маршрут не найден")
 		return
 	}
@@ -290,8 +286,15 @@ func openCode(a *auth, space workspace, panelURL string) http.Handler {
 			response.Header.Set("Cache-Control", "private, no-store")
 			return nil
 		},
-		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			log.Printf("OpenCode %s: %v", space.ID, err)
+			if r.Method == http.MethodGet && strings.Contains(r.Header.Get("Accept"), "text/html") {
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.Header().Set("Cache-Control", "no-store")
+				w.WriteHeader(http.StatusBadGateway)
+				fmt.Fprintf(w, `<!doctype html><html lang="ru"><meta charset="utf-8"><title>OpenCode недоступен</title><p>OpenCode недоступен.</p><small><a href="%s/#opencode-details">Посмотреть причину</a></small></html>`, html.EscapeString(panelURL))
+				return
+			}
 			fail(w, http.StatusBadGateway, "OpenCode недоступен")
 		},
 	}
@@ -355,6 +358,10 @@ func runGateway() error {
 	settings, err := openSettings(env("SETTINGS_DB", "/var/lib/conti-settings/settings.sqlite"))
 	if err != nil {
 		return fmt.Errorf("open settings database: %w", err)
+	}
+	defer settings.db.Close()
+	if err := settings.seedRouterAI(context.Background(), "/etc/conti/routerai.json", os.Getenv("ROUTERAI_API_KEY")); err != nil {
+		return fmt.Errorf("initialize RouterAI settings: %w", err)
 	}
 	a.settings = settings
 	go settings.sync(spaces)

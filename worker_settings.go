@@ -22,6 +22,7 @@ type workerSettings struct {
 	needsReload bool
 	dir         string
 	base        string
+	reload      func(context.Context) error
 }
 
 func (s *workerSettings) handle(w http.ResponseWriter, r *http.Request) {
@@ -51,7 +52,10 @@ func (s *workerSettings) apply(ctx context.Context, snapshot settingsSnapshot) e
 	if err := json.Unmarshal(base, &config); err != nil {
 		return err
 	}
-	providers := make(map[string]any, len(snapshot.Providers))
+	providers, _ := config["providers"].(map[string]any)
+	if providers == nil {
+		providers = make(map[string]any, len(snapshot.Providers))
+	}
 	keys := make(map[string]bool, len(snapshot.Providers))
 	for _, p := range snapshot.Providers {
 		packageName := "@opencode/ai/providers/openai-compatible"
@@ -74,7 +78,11 @@ func (s *workerSettings) apply(ctx context.Context, snapshot settingsSnapshot) e
 		}
 		s.needsReload = s.needsReload || changed
 		keys[keyName] = true
-		providers["conti-"+p.ID] = map[string]any{
+		id := "conti-" + p.ID
+		if p.ID == routerAIProviderID {
+			id = p.ID
+		}
+		providers[id] = map[string]any{
 			"name": p.Name, "package": packageName, "models": models,
 			"settings": map[string]string{"baseURL": p.BaseURL, "apiKey": "{file:" + keyPath + "}"},
 		}
@@ -96,7 +104,7 @@ func (s *workerSettings) apply(ctx context.Context, snapshot settingsSnapshot) e
 	}
 	s.needsReload = s.needsReload || changed
 	if s.needsReload {
-		if err := reloadOpenCode(ctx); err != nil {
+		if err := s.reload(ctx); err != nil {
 			return err
 		}
 		s.needsReload = false
@@ -187,7 +195,7 @@ func reloadOpenCode(ctx context.Context) error {
 	client := &http.Client{Timeout: 7 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:4096/api/location/reload", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, openCodeInternal+"/api/location/reload", nil)
 	if err != nil {
 		return err
 	}
