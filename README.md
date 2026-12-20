@@ -1,10 +1,10 @@
 # Conti Driver
 
-Conti Driver даёт доступ к рабочему окружению OpenCode из браузера. Один контейнер запускает React-панель, Go-шлюз, исполнитель ручных команд и OpenCode 2.5.1. Панель показывает статус сервисов, управляет настройками провайдеров и сессиями, ведёт журнал команд и принимает запросы на согласование Git push. Вход доступен одной учётной записи администратора.
+Conti Driver даёт доступ к рабочему окружению OpenCode из браузера. Один контейнер обслуживает React-панель, запускает Go-шлюз, исполнитель ручных команд и OpenCode. По умолчанию образ собирается с OpenCode 2.5.1, версию можно задать при сборке через `OPENCODE_VERSION`. Панель показывает статус сервисов, управляет настройками провайдеров и сессиями, ведёт журнал команд и принимает запросы на согласование Git push. Вход доступен одной учётной записи администратора.
 
 ## Локальный запуск
 
-Нужны Docker Engine, Docker Compose v2 и OpenSSL.
+Нужны Docker Engine, плагин `docker compose` и OpenSSL. Образ собирается для `amd64` и `arm64`.
 
 ```bash
 bash deploy/init-local.sh
@@ -12,11 +12,11 @@ docker compose up -d --build --wait
 docker compose ps
 ```
 
-Откройте [панель](http://localhost:8080). Логин и пароль лежат в `local/beta-user.env`. Скрипт создаёт случайные пароли и JWT-ключ при первом запуске. Для смены пароля измените `BETA_PASSWORD` и пересоздайте сервис командой `docker compose up -d --force-recreate`. Сессии входа сбрасываются при перезапуске шлюза.
+Откройте [панель](http://localhost:8080). При первой инициализации скрипт создаёт учётную запись `test` со случайным паролем в `local/beta-user.env`, а также внутренний пароль OpenCode и JWT-ключ. Для смены пароля измените `BETA_PASSWORD` и пересоздайте сервис командой `docker compose up -d --force-recreate`. Сессии входа сбрасываются при перезапуске шлюза.
 
-Нативный OpenCode открывается из панели на `http://localhost:8082`. Go-шлюз защищает оба интерфейса JWT в HttpOnly-cookie. Используйте одно имя хоста для панели и OpenCode, чтобы браузер передавал cookie обоим интерфейсам. Внутренний порт OpenCode `4096` доступен по loopback внутри контейнера. Docker публикует порты шлюза только на loopback хоста.
+Нативный OpenCode открывается из панели на `http://localhost:8082`. Go-шлюз защищает API панели и интерфейс OpenCode с помощью JWT в HttpOnly-cookie. Используйте одно имя хоста для панели и OpenCode, чтобы браузер передавал cookie обоим интерфейсам. Внутренний порт OpenCode `4096` доступен по loopback внутри контейнера. Docker публикует порты шлюза только на loopback хоста.
 
-На панели переключатель OpenCode запускает или останавливает его внутри контейнера. Выбранное состояние сохраняется в томе `beta-runs`. При ошибке нажмите «Посмотреть причину» рядом со статусом OpenCode. Панель и ручные команды доступны и при выключенном OpenCode.
+На панели переключатель OpenCode запускает или останавливает его внутри контейнера. Выбранное состояние сохраняется в томе `beta-runs`. При ошибке нажмите «Посмотреть причину» рядом со статусом OpenCode. Проверка здоровья в `compose.yaml` обращается к исполнителю команд через Unix-сокет. Готовность OpenCode отображается отдельно в панели, а ручные команды доступны и при выключенном OpenCode.
 
 ## Переход с Alpha и Beta
 
@@ -26,12 +26,12 @@ docker compose ps
 
 ## Настройки пользователя
 
-В верхней строке панели есть кнопка **Настройки**. Здесь редактируются список провайдеров и общий `AGENTS.md`. Статус показывает, загрузил ли OpenCode последнюю сохранённую версию.
+В верхней строке панели есть кнопка **Настройки**. Здесь редактируются список провайдеров и общий `AGENTS.md`. Статус «Синхронизирован» означает, что исполнитель применил сохранённую версию настроек. При выключенном OpenCode новые настройки будут загружены на следующем запуске.
 
 1. Нажмите «Добавить провайдера». Задайте имя, ID, базовый URL API, например `https://api.example.com/v1`, и API-ключ.
 2. Выберите протокол **Chat Completions** или **Responses API** в зависимости от провайдера.
 3. Для каждой модели укажите ID в OpenCode, точный ID в API, имя и лимиты токенов. Отметьте поддержку инструментов и изображений. Поле JSON принимает дополнительные параметры модели OpenCode, например `settings`, `variants`, `cost` и расширенные `capabilities`.
-4. Сохраните настройки и дождитесь синхронизации контейнера. В нативном OpenCode модель появится под провайдером с ID `conti-<id провайдера>`.
+4. Сохраните настройки и дождитесь синхронизации контейнера. Нативный OpenCode использует ID `conti-<id провайдера>` для пользовательских провайдеров. Для провайдера с ID `routerai` сохраняется `routerai`.
 
 Панель показывает, что ключ сохранён, и не возвращает его в ответах своего API. Чтобы заменить ключ, заполните поле заново. При изменении базового URL требуется повторно указать ключ, поскольку запросы пойдут на другой сервер. OpenCode получает копию ключа в файле с правами `0640` в отдельном томе контейнера. Его пользователь должен иметь доступ к ключу, чтобы отправлять запросы к модели. [Параметры провайдеров OpenCode](https://opencode.ai/docs/providers/) · [Параметры моделей](https://opencode.ai/docs/models/)
 
@@ -39,11 +39,11 @@ docker compose ps
 
 Conti собирает три раздела в `/var/lib/conti-opencode/AGENTS.md` и обновляет глобальные инструкции OpenCode при синхронизации. OpenCode также загружает инструкции проектов. [Правила загрузки инструкций OpenCode](https://opencode.ai/docs/instructions/)
 
-Стандартные промпты хранятся в [personality.md](defaults/personality.md), [data.md](defaults/data.md) и [conti-github.md](defaults/conti-github.md). Встроенный раздел GitHub берётся из этого файла при сборке.
+При первой инициализации поля `personality` и `data` пусты. Их значения сохраняются в SQLite. Раздел `conti-github` доступен в панели для чтения и встраивается при сборке из [defaults/conti-github.md](defaults/conti-github.md).
 
 Образ содержит [базовый конфиг OpenCode](deploy/opencode.json) и [шаблон RouterAI](deploy/routerai.json) с моделью **DeepSeek V4.1 Flash 1017**. Чтобы при старте автоматически заполнить настройки панели, задайте `ROUTERAI_API_KEY` в `local/beta-provider.env` и пересоздайте контейнер. Этот файл исключён из Git и сборки образа. Шлюз импортирует RouterAI один раз для каждого тома настроек. Дальнейшие правки, включая замену ключа, сохраняются через панель.
 
-OpenCode получает настройки из панели. Предустановленная модель сохраняет ID `routerai/deepseek-v4.1-flash-1017`, а RouterAI получает ID `deepseek/deepseek-v4.1-flash-1017`. [Модель в каталоге RouterAI](https://routerai.ru/models/deepseek/deepseek-v4.1-flash-1017)
+Исполнитель собирает из базового конфига и настроек панели файл `/var/lib/conti-opencode/opencode.json`. OpenCode использует его через `OPENCODE_CONFIG`. Предустановленная модель сохраняет ID `routerai/deepseek-v4.1-flash-1017`, а RouterAI получает ID `deepseek/deepseek-v4.1-flash-1017`. [Модель в каталоге RouterAI](https://routerai.ru/models/deepseek/deepseek-v4.1-flash-1017)
 
 ### Пример настройки провайдера и модели
 
@@ -89,16 +89,16 @@ OpenCode получает настройки из панели. Предуста
 | `beta-projects` | Проекты и worktree в `/workspace` |
 | `beta-agent` | Домашний каталог `conti` и история OpenCode |
 | `beta-config` | Конфигурация, инструкции и управляемые ключи OpenCode |
-| `beta-runs` | История команд, вывод и ожидающие Git bundle |
+| `beta-runs` | История команд, вывод, ожидающие Git bundle и состояние переключателя OpenCode |
 | `beta-root` | Домашний каталог администратора контейнера |
 
-Тома переживают пересоздание контейнера. Пакеты, установленные вручную в образе работающего контейнера, сохраняются при перезапуске и теряются при пересоздании. Резервные копии томов могут содержать ключи. Храните их вместе с файлами `local/` вне Git.
+Тома переживают пересоздание контейнера. Пакеты, установленные в системные каталоги работающего контейнера, сохраняются при его перезапуске и теряются при пересоздании. Резервные копии томов могут содержать ключи. Храните их вместе с файлами `local/` вне Git.
 
 Лимиты по умолчанию подходят для небольшого VPS. Одному контейнеру доступны 0,75 ядра, 480 МиБ RAM, до 640 МиБ суммарно с подкачкой при наличии swap на хосте и 256 процессов. Для другой машины задайте `CONTI_CPUS`, `CONTI_MEMORY` и `CONTI_MEMORY_SWAP` в `.env`. Полноценные сборки проектов могут потребовать больше памяти.
 
 ## VPS и HTTPS
 
-Соберите образ вне VPS и доставьте его через `docker save` / `docker load` или реестр. На VPS поместите Compose-файл и `deploy/init-local.sh` в каталог проекта, выполните инициализацию и настройте `.env` для своего домена.
+Соберите образ вне VPS и доставьте его через `docker save` / `docker load` или реестр. На VPS поместите Compose-файл и каталог `deploy/` в каталог проекта, выполните `bash deploy/init-local.sh` и настройте `.env` для своего домена. Если образ имеет тег, отличный от `conti-driver:local`, задайте `CONTI_IMAGE` в `.env`.
 
 ```dotenv
 PUBLIC_HOST=driver.example.com
@@ -108,11 +108,15 @@ BETA_PORT=8443
 OPENCODE_ORIGIN=https://driver.example.com:8443
 ```
 
-Запустите `docker compose up -d --no-build --wait`. По умолчанию Nginx обращается к `127.0.0.1:8080` для панели и `127.0.0.1:8082` для OpenCode. Если меняете эти порты, задайте `PANEL_BIND_PORT` и `BETA_BIND_PORT` и обновите upstream Nginx.
+Включите Docker при загрузке (`systemctl enable --now docker`) и запустите `docker compose up -d --no-build --wait`. Политика `restart: unless-stopped` восстанавливает работавший контейнер при старте Docker. Если контейнер остановили вручную, запустите его через `docker compose up -d --no-build`.
 
-Установите Nginx и Certbot на хост. Откройте TCP 80, 443 и 8443, направьте DNS на VPS и выпустите сертификат для домена. Для HTTP-01 раздайте каталог `/var/www/conti-acme` на маршруте `/.well-known/acme-challenge/` на порту 80, затем используйте `certbot certonly --webroot -w /var/www/conti-acme -d driver.example.com`. Подставьте имя вместо `CONTI_HOST` в [шаблоне Nginx](deploy/nginx.conf), включите конфигурацию, проверьте `nginx -t` и перезагрузите Nginx. Настройте таймер Certbot и deploy hook для `systemctl reload nginx` после обновления сертификата. Шаблон поддерживает потоки OpenCode и WebSocket. [Документация Certbot](https://eff-certbot.readthedocs.io/en/stable/using.html)
+По умолчанию Nginx обращается к `127.0.0.1:8080` для панели и `127.0.0.1:8082` для OpenCode. Если меняете эти порты, задайте `PANEL_BIND_PORT` и `BETA_BIND_PORT` и обновите upstream Nginx.
 
-При локальной проверке с собственным сертификатом можно использовать `compose.tls.yaml`. Поместите сертификат и ключ в `local/tls/`, дайте UID 10001 доступ на чтение ключа и задайте `OPENCODE_ORIGIN=https://localhost:8082`. Запускайте Compose с обоими файлами.
+Установите Nginx и Certbot на хост, откройте TCP 80, 443 и 8443 и направьте DNS на VPS. Для первой выдачи сертификата включите только HTTP-блок из [шаблона Nginx](deploy/nginx.conf), подставив домен вместо `CONTI_HOST`. Создайте каталог `/var/www/conti-acme`, проверьте `nginx -t` и перечитайте конфигурацию. Затем выполните `certbot certonly --webroot -w /var/www/conti-acme -d driver.example.com`.
+
+После выдачи сертификата включите полную конфигурацию из шаблона, выполните `nginx -t` и `systemctl reload nginx`. Для обновления сертификата настройте таймер Certbot и deploy hook для перезагрузки конфигурации Nginx. Шаблон поддерживает потоки OpenCode и WebSocket. [Документация Certbot](https://eff-certbot.readthedocs.io/en/stable/using.html)
+
+При локальной проверке с собственным сертификатом можно использовать `compose.tls.yaml`. Сохраните сертификат как `local/tls/cert.pem`, ключ как `local/tls/key.pem` и дайте UID 10001 доступ на чтение обоих файлов. Задайте `PUBLIC_SCHEME=https` и запустите `docker compose -f compose.yaml -f compose.tls.yaml up -d --build --wait`. При стандартных портах панель откроется на `https://localhost:8080`, а OpenCode на `https://localhost:8082`.
 
 ### Публикация сайта из контейнера
 
@@ -122,16 +126,16 @@ OPENCODE_ORIGIN=https://driver.example.com:8443
 
 ## Happ на VPS
 
-Happ Desktop запускается от пользователя `conti-happ` в отдельном сеансе Xvfb. В режиме **Proxy** он предоставляет SOCKS5 по адресу `127.0.0.1:10808`. Служба `conti-happ-egress.service` использует redsocks и nftables, чтобы направлять туда исходящие TCP-соединения из Docker-сети `conti-driver_default` на порты 80, 443, 8080 и 8443. SSH и маршруты самого VPS продолжают работать через обычный шлюз. [Параметры локального прокси Happ](https://github.com/HappDev/happ_su/blob/main/faq/local-network-connections.md)
+Happ Desktop запускается от пользователя `conti-happ` в отдельном сеансе Xvfb. В режиме **Proxy** он предоставляет SOCKS5 по адресу `127.0.0.1:10808`. Служба `conti-happ-egress.service` использует redsocks и nftables, чтобы направлять туда TCP-соединения из IPv4-сети `conti-driver_default` к внешним адресам на портах 80, 443, 8080 и 8443. DNS, UDP и обращения к локальным адресам идут по своим обычным маршрутам. SSH и маршруты самого VPS продолжают работать через обычный шлюз. [Параметры локального прокси Happ](https://github.com/HappDev/happ_su/blob/main/faq/local-network-connections.md)
 
-1. Установите [Happ Desktop для Ubuntu](https://github.com/Happ-proxy/happ-desktop/releases) и пакеты `xvfb`, `xauth`, `dbus-x11`, `openbox`, `libopengl0`, `libegl1` и `redsocks`. Остановите штатную службу `redsocks.service`. Для Conti Driver используется отдельный экземпляр с настройками его Docker-моста.
+1. Установите [Happ Desktop для Ubuntu](https://github.com/Happ-proxy/happ-desktop/releases) и пакеты `xvfb`, `xauth`, `dbus-x11`, `openbox`, `libopengl0`, `libegl1`, `nftables` и `redsocks`. Выполните `sudo systemctl disable --now redsocks.service`. Для Conti Driver используется отдельный экземпляр с настройками его Docker-моста.
 2. Создайте системного пользователя командой `sudo useradd --system --user-group --home-dir /var/lib/conti-happ --shell /usr/sbin/nologin conti-happ`, если его ещё нет. Установите файлы `conti-happ-session` и `conti-happ-network` из `deploy/happ/` в `/usr/local/libexec/` с правами `0755`, а оба файла `.service` в `/etc/systemd/system/` с правами `0644`. Перечитайте службы командой `sudo systemctl daemon-reload`.
-3. Запустите `conti-happ.service` и добавьте подписку в клиенте Happ из графического сеанса службы. Выберите работающий узел и включите режим **Proxy** с SOCKS5 на порту 10808. В расширенных настройках выключите **TUN** и **Allow connection from LAN**. В меню подписки откройте **Settings → Connect on open** и выберите **Last used**. Профиль хранится в `/var/lib/conti-happ`. Храните ссылки подписок вне Git.
-4. Проверьте подключение через `curl --proxy socks5h://127.0.0.1:10808 https://api.openai.com/v1/models`. Для API без ключа ожидается HTTP `401`. После проверки выполните `sudo systemctl disable --now conti-mihomo.service`, затем `sudo systemctl enable --now conti-happ.service conti-happ-egress.service` и повторите проверку из контейнера. После пересоздания Docker-сети перезапустите `conti-happ-egress.service`.
+3. Включите `happd.service` из пакета Happ и запустите `conti-happ.service`. Добавьте подписку через интерфейс Happ в сеансе Xvfb `:94`. Файл авторизации X11 находится в `/run/conti-happ/Xauthority`. Выберите работающий узел и включите режим **Proxy** с SOCKS5 на порту 10808. В расширенных настройках выключите **TUN** и **Allow connection from LAN**. В меню подписки откройте **Settings → Connect on open** и выберите **Last used**. Профиль хранится в `/var/lib/conti-happ`. Храните ссылки подписок вне Git.
+4. Проверьте подключение через `curl --proxy socks5h://127.0.0.1:10808 https://api.openai.com/v1/models`. Для API без ключа ожидается HTTP `401`. Если установлен Mihomo, отключите его командой `sudo systemctl disable --now conti-mihomo.service`. Включите автозапуск через `sudo systemctl enable --now happd.service conti-happ.service conti-happ-egress.service` и проверьте маршрут из контейнера командой `docker compose exec -T conti curl --noproxy '*' -sS -w '\nHTTP %{http_code}\n' https://api.openai.com/v1/models`. После пересоздания Docker-сети перезапустите `conti-happ-egress.service`.
 
 ## Mihomo на VPS
 
-На VPS Docker должен быть включён при загрузке (`systemctl enable --now docker`). У Conti Driver задана политика Compose `restart: unless-stopped`. Запущенный контейнер восстановится при старте Docker. Если контейнер остановили вручную, запустите его через `docker compose up -d --no-build`.
+Mihomo можно использовать как альтернативу Happ. Перед переключением отключите `conti-happ-egress.service`, если он установлен, чтобы при следующей загрузке маршрутизацией управляла одна служба.
 
 Mihomo запускается один раз на VPS как служба `conti-mihomo.service`. Правила nftables перенаправляют в неё TCP-соединения на порты 80, 443, 8080 и 8443 из IPv4-сети `conti-driver_default`. Приложения внутри контейнера используют обычные URL. DNS, UDP и обращения к локальным адресам идут по своим обычным маршрутам. При пересоздании Docker-сети проверьте IP шлюза и перезапустите службу, чтобы она перечитала имя моста. [Документация Mihomo о перенаправлении TCP](https://wiki.metacubex.one/en/config/inbound/listeners/redirect/)
 
@@ -165,7 +169,9 @@ Mihomo запускается один раз на VPS как служба `cont
 
    Ответ `401` с ошибкой об отсутствующем API-ключе подтверждает доступ к API без передачи ключа. Ответ `403 unsupported_country_region_territory` означает, что OpenAI отклонил запрос с адреса выбранного исходящего узла. После изменения конфига выполните `sudo systemctl restart conti-mihomo.service`.
 
-## Деплой через GitHub Actions
+## Настройка деплоя через GitHub Actions
+
+Workflow требуется добавить в `.github/workflows/`.
 
 1. Создайте GitHub Environment `production`. Добавьте переменные `DEPLOY_HOST` и `DEPLOY_USER`, секрет `DEPLOY_SSH_KEY` и проверенную запись хоста `DEPLOY_KNOWN_HOSTS`. На VPS установите публичный ключ отдельной учётной записи деплоя с ограничением на команду обновления Conti Driver. Доступ к Docker эквивалентен доступу root.
 2. В workflow запускайте `go test ./...` и сборку Linux-образа. Публикуйте его в GHCR по SHA коммита, выдав задаче `contents: read` и `packages: write`. Для публичного образа VPS сможет скачать его анонимно. Для приватного войдите на VPS в GHCR с отдельным токеном `read:packages`. [GitHub Actions и GHCR](https://docs.github.com/en/actions/tutorials/publish-packages/publish-docker-images)
