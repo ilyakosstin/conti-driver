@@ -20,8 +20,14 @@ func main() {
 		err = runWorker()
 	case len(os.Args) == 4 && os.Args[1] == "request-push":
 		err = requestPush(os.Args[2], os.Args[3])
+	case len(os.Args) == 2 && os.Args[1] == "agent-instructions":
+		err = writeAgentInstructions(os.Stdout, instructionsDir)
+	case len(os.Args) == 2 && os.Args[1] == "network":
+		err = showNetwork(false)
+	case len(os.Args) == 3 && os.Args[1] == "network" && os.Args[2] == "--preview-url":
+		err = showNetwork(true)
 	default:
-		err = errors.New("usage: conti [runner | request-push TARGET BRANCH]")
+		err = errors.New("usage: conti [runner | request-push TARGET BRANCH | agent-instructions | network [--preview-url]]")
 	}
 	if err != nil {
 		log.Fatal(err)

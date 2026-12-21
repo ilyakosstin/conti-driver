@@ -35,18 +35,19 @@ type jwtClaims struct {
 }
 
 type auth struct {
-	settings *settingsStore
-	happ     *http.Client
-	docker   *http.Client
-	openAI   openAIMonitor
-	key      []byte
-	login    string
-	password string
-	secure   bool
-	mu       sync.Mutex
-	sessions map[string]int64
-	attempts int
-	reset    time.Time
+	settings     *settingsStore
+	happ         *http.Client
+	docker       *http.Client
+	openAI       openAIMonitor
+	key          []byte
+	login        string
+	password     string
+	passwordHash []byte
+	secure       bool
+	mu           sync.Mutex
+	sessions     map[string]int64
+	attempts     int
+	reset        time.Time
 }
 
 var jwtHeader = base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT"}`))
@@ -96,15 +97,10 @@ func (a *auth) loginHandler(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := time.Now()
-	if now.After(a.reset) {
-		a.attempts = 0
-		a.reset = now.Add(time.Minute)
-	}
-	if a.attempts >= 10 {
-		fail(w, http.StatusTooManyRequests, "Слишком много попыток. Попробуйте через минуту.")
+	if !a.allowPasswordAttempt(w, now) {
 		return
 	}
-	if equalSecret(input.Login, a.login)&equalSecret(input.Password, a.password) != 1 {
+	if equalSecret(input.Login, a.login)&a.matchesPassword(input.Password) != 1 {
 		a.attempts++
 		fail(w, http.StatusUnauthorized, "Неверный логин или пароль")
 		return
@@ -164,11 +160,15 @@ func panel(a *auth, workspaces []workspace, dist string) http.Handler {
 	mux.HandleFunc("GET /api/happ", a.handleHapp)
 	mux.HandleFunc("PUT /api/happ", a.handleHapp)
 	mux.HandleFunc("GET /api/docker", a.handleDocker)
+	mux.HandleFunc("GET /api/docker/resources", a.handleDocker)
+	mux.HandleFunc("PUT /api/docker/limits", a.handleDocker)
 	mux.HandleFunc("POST /api/docker/{action}", a.handleDocker)
 	if a.settings != nil {
 		mux.HandleFunc("GET /api/settings", a.settings.handle)
 		mux.HandleFunc("PUT /api/settings", a.settings.handle)
+		mux.HandleFunc("PUT /api/settings/password", a.changePassword)
 	}
+	mux.HandleFunc("GET /api/settings/agent-instructions", showAgentInstructions)
 	mux.HandleFunc("GET /api/me", func(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusOK, map[string]string{"login": a.login})
 	})
@@ -382,6 +382,9 @@ func runGateway() error {
 		return fmt.Errorf("initialize RouterAI settings: %w", err)
 	}
 	a.settings = settings
+	if err := a.loadPassword(context.Background()); err != nil {
+		return fmt.Errorf("load panel password: %w", err)
+	}
 	go settings.sync(spaces)
 	monitorContext, stopMonitor := context.WithCancel(context.Background())
 	defer stopMonitor()

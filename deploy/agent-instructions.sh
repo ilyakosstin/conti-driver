@@ -1,17 +1,12 @@
 #!/bin/bash
 set -euo pipefail
 
-export LC_ALL=C
-shopt -s nullglob
-sources=(/etc/conti/instructions/*.md)
 directory="$HOME/.config/opencode"
 mkdir -p "$directory"
 temporary=$(mktemp "$directory/.AGENTS.XXXXXX")
 trap 'unlink "$temporary"' EXIT
 
-if (("${#sources[@]}" > 0)); then
-    cat -- "${sources[@]}" > "$temporary"
-fi
+/usr/local/bin/conti agent-instructions > "$temporary"
 mv -fT -- "$temporary" "$directory/AGENTS.md"
 trap - EXIT
 

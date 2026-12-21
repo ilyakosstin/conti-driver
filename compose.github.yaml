@@ -1,10 +1,3 @@
-services:
-  conti:
-    volumes:
-      - type: bind
-        source: ./local/github-token
-        target: /run/conti-github-token
-        read_only: true
-        bind:
-          create_host_path: false
-    tmpfs: ["/run/conti-github:mode=0750"]
+# Kept for deployments that still list this file in COMPOSE_FILE.
+# The GitHub token is now mounted by compose.yaml.
+services: {}

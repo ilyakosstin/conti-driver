@@ -3,6 +3,74 @@ import React, { useEffect, useState } from 'react';
 const labels = { beta: 'OpenCode' };
 const happSubscriptions = { egor: 'Egor', v2: 'V2' };
 
+function PasswordSettings({ api }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [saved, setSaved] = useState(false);
+
+  async function submit(event) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const { currentPassword, newPassword, confirmPassword } = Object.fromEntries(new FormData(form));
+    setError('');
+    setSaved(false);
+    if (newPassword !== confirmPassword) {
+      setError('Новые пароли не совпадают');
+      return;
+    }
+    setBusy(true);
+    try {
+      await api('/settings/password', 'PUT', { currentPassword, newPassword });
+      form.reset();
+      setSaved(true);
+    } catch (problem) {
+      setError(problem.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <section className="panel block">
+    <h2>Смена пароля</h2>
+    <form className="settings-form" onSubmit={submit}>
+      <fieldset disabled={busy}>
+        <div className="settings-fields">
+          <label>Текущий пароль<input name="currentPassword" type="password" autoComplete="current-password" required /></label>
+          <label>Новый пароль<input name="newPassword" type="password" autoComplete="new-password" required /></label>
+          <label>Повторите новый пароль<input name="confirmPassword" type="password" autoComplete="new-password" required /></label>
+        </div>
+        <div className="actions">
+          <button type="submit" className="primary">{busy ? 'Сохраняем…' : 'Сменить пароль'}</button>
+          {saved && <span role="status">Пароль изменён</span>}
+        </div>
+        {error && <p role="alert" className="error">{error}</p>}
+      </fieldset>
+    </form>
+  </section>;
+}
+
+function AgentInstructions({ api }) {
+  const [markdown, setMarkdown] = useState(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let alive = true;
+    api('/settings/agent-instructions').then(data => {
+      if (alive) setMarkdown(data.markdown);
+    }).catch(problem => {
+      if (alive) setError(problem.message);
+    });
+    return () => { alive = false; };
+  }, [api]);
+
+  return <section className="panel block settings-instructions">
+    <h2 id="agent-instructions-heading">Инструкции OpenCode</h2>
+    {error ? <p role="alert" className="error">{error}</p> :
+      markdown === null ? <p role="status">Загружаем инструкции…</p> :
+      markdown === '' ? <p className="muted">Общие инструкции отсутствуют.</p> :
+      <textarea aria-labelledby="agent-instructions-heading" value={markdown} rows={12} readOnly />}
+  </section>;
+}
+
 function HappSettings({ api }) {
   const [status, setStatus] = useState(null);
   const [selection, setSelection] = useState('');
@@ -235,11 +303,12 @@ export default function Settings({ api }) {
 
   return <main className="dashboard settings-page">
     <h1>Настройки пользователя</h1>
+    <PasswordSettings api={api} />
+    <AgentInstructions api={api} />
     <HappSettings api={api} />
     {error && <p role="alert" className="error">{error}</p>}
     {revision === null ? <p>Загружаем настройки…</p> : <form onSubmit={save} className="settings-form">
       <fieldset disabled={busy}>
-        <p>Инструкции OpenCode загружаются из файлов <code>opencode-instructions/*.md</code>.</p>
         <div className="section-head settings-heading">
           <h2>Провайдеры OpenAI-совместимого API</h2>
           <button type="button" onClick={() => { setProviders(items => [...items, newProvider()]); setSaved(false); }}>

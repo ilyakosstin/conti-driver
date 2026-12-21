@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import Settings from './settings.jsx';
+import DockerControls, { DockerStatistics } from './docker-controls.jsx';
 import './style.css';
 
 const statuses = {
@@ -245,80 +246,6 @@ function OpenCodeControls({ space, base, onChange, report }) {
   </>;
 }
 
-const dockerActions = {
-  restart: 'Перезапустить Docker-контейнер',
-  rebuild: 'Пересобрать Docker-контейнер',
-};
-
-const dockerProgress = {
-  building: 'Собирается новый образ…',
-  restarting: 'Контейнер перезапускается…',
-  recreating: 'Контейнер пересоздаётся. Проверяем готовность…',
-  checking: 'Проверяем готовность контейнера…',
-};
-
-const dockerFailures = {
-  building: 'Сборка образа завершилась ошибкой. Текущий контейнер продолжает работать.',
-  restarting: 'Не удалось перезапустить контейнер.',
-  recreating: 'Не удалось пересоздать контейнер или дождаться его готовности.',
-  checking: 'Контейнер не прошёл проверку готовности после перезапуска.',
-  interrupted: 'Контроллер остановился во время операции Docker.',
-};
-
-function DockerControls() {
-  const [status, setStatus] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  useEffect(() => {
-    if (busy) return;
-    let alive = true;
-    let timer;
-    async function read() {
-      try {
-        const current = await api('/docker');
-        if (alive) setStatus(current);
-        if (current.state === 'disabled') return;
-      } catch {
-        if (alive) setStatus(previous => previous?.state in dockerProgress ? previous : null);
-      }
-      if (alive) timer = setTimeout(read, 2000);
-    }
-    read();
-    return () => { alive = false; clearTimeout(timer); };
-  }, [busy]);
-
-  async function perform(action) {
-    if (action === 'rebuild' && !window.confirm(
-      'Docker-контейнер будет пересоздан. Текущие задачи прервутся, установленные вручную системные пакеты могут исчезнуть. После пересборки потребуется снова войти в панель. Продолжить?'
-    )) return;
-    setBusy(true);
-    setError('');
-    try {
-      setStatus(await api('/docker/' + action, 'POST'));
-    } catch (problem) {
-      setError(problem.message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const progress = dockerProgress[status?.state];
-  const result = status?.state === 'succeeded' ?
-    status.action === 'rebuild' ? 'Контейнер пересобран и готов.' : 'Контейнер перезапущен и готов.' :
-    status?.state === 'failed' ? dockerFailures[status.failure] || 'Операция Docker завершилась ошибкой.' : '';
-  return <section className="panel block">
-    <h2>Docker-контейнер</h2>
-    <div className="actions">
-      {Object.entries(dockerActions).map(([action, label]) => <button key={action} type="button"
-        disabled={busy || !status || status.state === 'disabled' || !!progress}
-        onClick={() => perform(action)}>{label}</button>)}
-    </div>
-    <p role="status">{progress || result || (status?.state === 'disabled' ? 'Управление Docker не настроено.' :
-      !status ? 'Проверяем доступность контроллера Docker…' : '')}</p>
-    {error && <p role="alert" className="error">{error}</p>}
-  </section>;
-}
-
 function OpenAIStatus({ result }) {
   const labels = {
     reachable: 'API OpenAI доступен (HTTP 401)',
@@ -330,6 +257,7 @@ function OpenAIStatus({ result }) {
 
 function Dashboard({ user, onLogout }) {
   const [settingsOpen, setSettingsOpen] = useState(() => new URLSearchParams(location.search).get('view') === 'settings');
+  const statisticsOpen = new URLSearchParams(location.search).get('view') === 'statistics';
   const [commandUser, setCommandUser] = useState('conti');
   const [spaces, setSpaces] = useState([]);
   const [id, setID] = useState(() => {
@@ -438,12 +366,15 @@ function Dashboard({ user, onLogout }) {
   return <>
     <header className="top"><div className="top-inner"><Brand /><div className="actions">
       <span className="username">{user.login}</span>
-      <button className="small" aria-pressed={settingsOpen} onClick={() => showSettings(!settingsOpen)}>
-        {settingsOpen ? 'В панель' : 'Настройки'}
-      </button>
+      {statisticsOpen ? <a className="small link-button" href="/">В панель</a> : <>
+        <a className="small link-button" href="/?view=statistics" target="_blank" rel="noopener">Статистика</a>
+        <button className="small" aria-pressed={settingsOpen} onClick={() => showSettings(!settingsOpen)}>
+          {settingsOpen ? 'В панель' : 'Настройки'}
+        </button>
+      </>}
       <button className="small" onClick={logout}>Выйти</button>
     </div></div></header>
-    {settingsOpen ? <Settings api={api} /> : <main className="dashboard">
+    {statisticsOpen ? <DockerStatistics api={api} /> : settingsOpen ? <Settings api={api} /> : <main className="dashboard">
       <section className="panel workspace">
         <div>
           <h1>Рабочее пространство</h1>
@@ -475,7 +406,7 @@ function Dashboard({ user, onLogout }) {
           {space?.openCode && <SessionCleanup base={base} report={setProblem} />}
         </div>
         <div className="stack">
-          <DockerControls />
+          <DockerControls api={api} />
           {pending.length > 0 && <section className="panel block">
             <h2>Согласования Git</h2>
             {pushes.length > 0 && <ul className="records">

@@ -102,6 +102,10 @@ func openSettings(path string) (*settingsStore, error) {
 		CREATE TABLE IF NOT EXISTS provider_bootstrap (
 			id TEXT PRIMARY KEY
 		);
+		CREATE TABLE IF NOT EXISTS panel_password (
+			login TEXT PRIMARY KEY,
+			argon2id BLOB NOT NULL
+		);
 	`)
 	if err != nil {
 		return nil, err

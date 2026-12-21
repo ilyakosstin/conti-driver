@@ -279,6 +279,11 @@ func (j *journal) startManual(w http.ResponseWriter, r *http.Request) {
 			"PATH=" + os.Getenv("PATH"), "LANG=C.UTF-8",
 			"OPENCODE_CONFIG=" + openCodeConfig,
 		}
+		for _, key := range networkEnv {
+			if value, ok := os.LookupEnv(key); ok {
+				cmd.Env = append(cmd.Env, key+"="+value)
+			}
+		}
 	}
 	if err := j.start(record, cmd); err != nil {
 		if _, saved := j.runs[record.ID]; !saved {

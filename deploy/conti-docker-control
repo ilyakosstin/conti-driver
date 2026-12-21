@@ -1,24 +1,138 @@
 #!/usr/bin/python3
+from collections import deque
+from http.client import HTTPConnection, HTTPException
 import json
 import os
+import re
+import socket
 import socketserver
 import subprocess
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+from urllib.parse import urlencode
 
 PROJECT = "/opt/conti-driver"
 DOCKER = "/usr/bin/docker"
 COMPOSE = (DOCKER, "compose", "--project-name", "conti-driver", "--project-directory", PROJECT)
+ENV_FILE = Path(PROJECT) / ".env"
 SOCKET = Path("/run/conti-docker-control/controller.sock")
 STATE = Path("/var/lib/conti-docker-control/status.json")
 ACTIONS = {"restart", "rebuild"}
-BUSY = {"building", "restarting", "recreating", "checking"}
+BUSY = {"building", "restarting", "recreating", "checking", "applying", "rolling_back"}
+MIB = 1024 * 1024
+SAMPLE_INTERVAL = 5
+HISTORY_SECONDS = 300
+LIMIT_KEYS = ("cpuMillis", "memoryMiB", "swapMiB", "pids")
+ENV_KEYS = ("CONTI_CPUS", "CONTI_MEMORY", "CONTI_MEMORY_SWAP", "CONTI_PIDS")
+ENV_MARKER = b"# Conti Driver resource limits\n"
+CONTAINER_FILTER = urlencode({"filters": json.dumps({"label": [
+    "com.docker.compose.project=conti-driver", "com.docker.compose.service=conti",
+]})})
 
 
 def compose(*args, **kwargs):
     return subprocess.run(COMPOSE + args, cwd=PROJECT, check=True, **kwargs)
+
+
+def compose_up(*options, **kwargs):
+    compose("up", "-d", "--no-build", "--no-deps", "--wait", "--wait-timeout", "120",
+            *options, "conti", timeout=180, **kwargs)
+
+
+class DockerConnection(HTTPConnection):
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect("/var/run/docker.sock")
+
+
+def docker_get(path):
+    connection = DockerConnection("localhost", timeout=3)
+    try:
+        connection.request("GET", path)
+        response = connection.getresponse()
+        if response.status != 200:
+            raise RuntimeError(f"Docker returned HTTP {response.status}")
+        return json.load(response)
+    finally:
+        connection.close()
+
+
+def conti_container():
+    matches = [
+        item["Id"] for item in docker_get("/containers/json?" + CONTAINER_FILTER)
+        if item["Labels"].get("com.docker.compose.oneoff", "").lower() != "true"
+    ]
+    if len(matches) != 1:
+        raise RuntimeError("Expected one running Conti container")
+    return matches[0]
+
+
+def container_limits(container):
+    config = docker_get(f"/containers/{container}/json")["HostConfig"]
+    return {
+        "cpuMillis": round(config["NanoCpus"] / 1_000_000),
+        "memoryMiB": (config["Memory"] + MIB - 1) // MIB,
+        "swapMiB": (config["MemorySwap"] + MIB - 1) // MIB if config["MemorySwap"] >= 0 else -1,
+        "pids": config["PidsLimit"] or -1,
+    }
+
+
+def container_sample(container):
+    stats = docker_get(f"/containers/{container}/stats?stream=false")
+    current, previous = stats["cpu_stats"], stats["precpu_stats"]
+    delta = current["cpu_usage"]["total_usage"] - previous["cpu_usage"]["total_usage"]
+    host_delta = current.get("system_cpu_usage", 0) - previous.get("system_cpu_usage", 0)
+    cpus = current.get("online_cpus") or len(current["cpu_usage"].get("percpu_usage") or ())
+    return {
+        "time": int(time.time() * 1000),
+        "cpuPercent": round(100 * cpus * max(delta, 0) / host_delta, 2) if host_delta > 0 else 0,
+        "memoryBytes": stats["memory_stats"]["usage"],
+        "pids": stats["pids_stats"].get("current", 0),
+    }
+
+
+def validate_limits(limits):
+    if not isinstance(limits, dict) or set(limits) != set(LIMIT_KEYS) or any(
+        type(value) is not int for value in limits.values()
+    ):
+        raise ValueError("Укажите все четыре лимита целыми числами.")
+    cpu, memory, swap, pids = (limits[key] for key in LIMIT_KEYS)
+    max_cpu = (os.cpu_count() or 1) * 1000
+    max_memory = (2**63 - 1) // MIB
+    if cpu != 0 and not 10 <= cpu <= max_cpu:
+        raise ValueError(f"Укажите CPU от 0,01 до {max_cpu / 1000:g} ядер или 0 без лимита.")
+    if memory != 0 and not 6 <= memory <= max_memory:
+        raise ValueError("Укажите RAM от 6 МиБ или 0 без лимита.")
+    if swap not in (-1, 0) and (memory == 0 or not memory <= swap <= max_memory):
+        raise ValueError("Укажите общий лимит RAM и swap не ниже лимита RAM, 0 для значения Docker или −1 без лимита.")
+    if pids != -1 and not 1 <= pids < 2**31:
+        raise ValueError("Укажите положительный лимит процессов или −1 без лимита.")
+
+
+def save_limits(original, settings):
+    if ENV_FILE.read_bytes() != original:
+        raise RuntimeError(".env changed during the operation")
+    footer = ENV_MARKER + b"".join(f"{key}={value}\n".encode() for key, value in settings.items())
+    old_footer = re.escape(ENV_MARKER) + b"".join(
+        re.escape(key.encode()) + rb"=[^\n]*\n" for key in ENV_KEYS
+    ) + rb"\Z"
+    content = re.sub(old_footer, b"", original).rstrip(b"\n") + b"\n" + footer
+    stat = ENV_FILE.stat()
+    with tempfile.NamedTemporaryFile(dir=ENV_FILE.parent, prefix=".env.conti-", delete=False) as file:
+        temporary = Path(file.name)
+        try:
+            os.fchown(file.fileno(), stat.st_uid, stat.st_gid)
+            os.fchmod(file.fileno(), stat.st_mode & 0o777)
+            file.write(content)
+            file.flush()
+            os.fsync(file.fileno())
+            temporary.replace(ENV_FILE)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def wait_after_restart():
@@ -41,12 +155,35 @@ def wait_after_restart():
 
 class Controller:
     def __init__(self):
+        self.samples = deque(maxlen=HISTORY_SECONDS // SAMPLE_INTERVAL + 1)
+        self.resources = {"available": False, "limits": None, "samples": []}
         try:
             self.status = json.loads(STATE.read_text())
         except FileNotFoundError:
             self.status = {"state": "idle"}
         if self.status["state"] in BUSY:
-            self.update(self.status["action"], "failed", "interrupted")
+            if self.status["action"] == "limits":
+                threading.Thread(target=self.restore_limits, daemon=True).start()
+            else:
+                self.update(self.status["action"], "failed", "interrupted")
+
+    def sample_resources(self):
+        while True:
+            started = time.monotonic()
+            limits = self.resources["limits"]
+            available = False
+            try:
+                container = conti_container()
+                limits = container_limits(container)
+                self.samples.append(container_sample(container))
+                available = True
+            except (OSError, HTTPException, RuntimeError, ValueError, KeyError):
+                pass
+            cutoff = time.time() * 1000 - HISTORY_SECONDS * 1000
+            while self.samples and self.samples[0]["time"] < cutoff:
+                self.samples.popleft()
+            self.resources = {"available": available, "limits": limits, "samples": list(self.samples)}
+            time.sleep(max(0, SAMPLE_INTERVAL - (time.monotonic() - started)))
 
     def update(self, action, state, failure=None):
         status = {"action": action, "state": state}
@@ -65,9 +202,7 @@ class Controller:
             if action == "rebuild":
                 compose("build", "conti", timeout=1800)
                 self.update(action, "recreating")
-                # Compose starts its health wait after recreating the service.
-                compose("up", "-d", "--no-build", "--force-recreate", "--no-deps",
-                        "--wait", "--wait-timeout", "120", "conti", timeout=180)
+                compose_up("--force-recreate")
             else:
                 compose("restart", "conti", timeout=60)
                 self.update(action, "checking")
@@ -77,12 +212,48 @@ class Controller:
             print(f"{action} failed: {error}", flush=True)
             self.update(action, "failed", self.status["state"])
 
-    def start(self, action):
+    def restore_limits(self):
+        self.update("limits", "rolling_back")
+        try:
+            compose_up()
+        except Exception as error:
+            print(f"Restoring configured limits failed: {error}", flush=True)
+            self.update("limits", "failed", "limits_rollback_failed")
+        else:
+            self.update("limits", "failed", "limits_rolled_back")
+
+    def apply_limits(self, limits):
+        cpu, memory, swap, pids = (limits[key] for key in LIMIT_KEYS)
+        settings = dict(zip(ENV_KEYS, (
+            f"{cpu // 1000}.{cpu % 1000:03d}", f"{memory}m", f"{swap}m" if swap > 0 else str(swap), str(pids),
+        )))
+        environment = os.environ | settings
+        try:
+            original = ENV_FILE.read_bytes()
+            compose("config", "--quiet", env=environment, timeout=15)
+        except Exception as error:
+            print(f"Validating limits failed: {error}", flush=True)
+            self.update("limits", "failed", "limits_validation")
+            return
+        try:
+            compose_up(env=environment)
+            actual = container_limits(conti_container())
+            expected = limits if swap != 0 else limits | {"swapMiB": actual["swapMiB"]}
+            if actual != expected:
+                raise RuntimeError("Container limits differ from the requested values")
+            save_limits(original, settings)
+        except Exception as error:
+            print(f"Applying limits failed: {error}", flush=True)
+            self.restore_limits()
+            return
+        self.update("limits", "succeeded")
+
+    def start(self, action, limits=None):
         if self.status["state"] in BUSY:
             return False
-        state = "building" if action == "rebuild" else "restarting"
-        self.update(action, state)
-        threading.Thread(target=self.execute, args=(action,), daemon=True).start()
+        self.update(action, {"rebuild": "building", "restart": "restarting", "limits": "applying"}[action])
+        target, args = (self.execute, (action,)) if limits is None else (self.apply_limits, (limits,))
+        threading.Thread(target=target, args=args, daemon=True).start()
         return True
 
 
@@ -100,9 +271,11 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        if self.path != "/status":
-            return self.reply(404, {})
-        self.reply(200, self.server.controller.status)
+        if self.path == "/status":
+            return self.reply(200, self.server.controller.status)
+        if self.path == "/resources":
+            return self.reply(200, self.server.controller.resources)
+        self.reply(404, {})
 
     def do_POST(self):
         action = self.path.removeprefix("/")
@@ -112,12 +285,33 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(409, {})
         self.reply(202, self.server.controller.status)
 
+    def do_PUT(self):
+        if self.path != "/limits":
+            return self.reply(404, {})
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 1024 or self.headers.get("Transfer-Encoding"):
+                raise ValueError
+            limits = json.loads(self.rfile.read(length))
+        except (ValueError, OSError):
+            return self.reply(400, {"error": "Некорректные данные лимитов Docker."})
+        try:
+            validate_limits(limits)
+        except ValueError as error:
+            return self.reply(400, {"error": str(error)})
+        if set(ENV_KEYS) & os.environ.keys():
+            return self.reply(400, {"error": "Лимиты заданы в окружении службы управления Docker."})
+        if not self.server.controller.start("limits", limits):
+            return self.reply(409, {})
+        self.reply(202, self.server.controller.status)
+
     def log_message(self, *_):
         pass
 
 
 def main():
     controller = Controller()
+    threading.Thread(target=controller.sample_resources, daemon=True).start()
     SOCKET.unlink(missing_ok=True)
     with socketserver.UnixStreamServer(str(SOCKET), Handler) as server:
         server.controller = controller
