@@ -27,15 +27,16 @@ type openCodeStatus struct {
 }
 
 type openCodeService struct {
-	mu       sync.Mutex
-	disabled string
-	enabled  bool
-	closing  bool
-	process  *exec.Cmd
-	done     chan struct{}
-	stopping time.Time
-	started  time.Time
-	detail   string
+	mu         sync.Mutex
+	disabled   string
+	enabled    bool
+	closing    bool
+	restarting bool
+	process    *exec.Cmd
+	done       chan struct{}
+	stopping   time.Time
+	started    time.Time
+	detail     string
 }
 
 func newOpenCodeService(root string) (*openCodeService, error) {
@@ -75,7 +76,7 @@ func (e *openCodeStartupErrors) Write(data []byte) (int, error) {
 func (s *openCodeService) startLocked() {
 	s.detail = ""
 	cmd := exec.Command("setpriv", "--reuid=conti", "--regid=conti", "--init-groups", "--",
-		"opencode", "serve", "--hostname", "127.0.0.1", "--port", "4096", "--cors", os.Getenv("OPENCODE_ORIGIN"))
+		"/usr/local/bin/conti-agent-instructions", "serve", "--hostname", "127.0.0.1", "--port", "4096", "--cors", os.Getenv("OPENCODE_ORIGIN"))
 	cmd.Dir = "/home/conti/default"
 	cmd.Env = append(os.Environ(), "HOME=/home/conti", "OPENCODE_CONFIG="+openCodeConfig, "OPENCODE_DISABLE_AUTOUPDATE=true")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -147,7 +148,7 @@ func (s *openCodeService) close() {
 func (s *openCodeService) setEnabled(enabled bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closing || (enabled && !s.stopping.IsZero()) {
+	if s.closing || s.restarting || (enabled && !s.stopping.IsZero()) {
 		return errors.New("OpenCode завершает работу. Повторите попытку через несколько секунд.")
 	}
 	if enabled != s.enabled {
@@ -171,12 +172,65 @@ func (s *openCodeService) setEnabled(enabled bool) error {
 	return nil
 }
 
+func (s *openCodeService) restart() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.enabled || s.closing || s.restarting || !s.stopping.IsZero() {
+		return errors.New("OpenCode сейчас нельзя перезагрузить")
+	}
+	s.restarting = true
+	done := s.stopLocked()
+	go s.finishRestart(done)
+	return nil
+}
+
+func (s *openCodeService) finishRestart(previous <-chan struct{}) {
+	if previous != nil {
+		<-previous
+	}
+	s.mu.Lock()
+	if s.closing {
+		s.restarting = false
+		s.mu.Unlock()
+		return
+	}
+	s.startLocked()
+	done := s.done
+	s.mu.Unlock()
+
+	if done != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		ticker := time.NewTicker(250 * time.Millisecond)
+		defer ticker.Stop()
+		probing := true
+		for probing {
+			if state, _ := probeOpenCode(ctx); state == "ready" {
+				break
+			}
+			select {
+			case <-done:
+				probing = false
+			case <-ctx.Done():
+				probing = false
+			case <-ticker.C:
+			}
+		}
+	}
+	s.mu.Lock()
+	s.restarting = false
+	s.mu.Unlock()
+}
+
 func (s *openCodeService) status(ctx context.Context) openCodeStatus {
 	s.mu.Lock()
 	status := openCodeStatus{Enabled: s.enabled}
 	process, started, stopping, detail := s.process, s.started, s.stopping, s.detail
+	restarting := s.restarting
 	s.mu.Unlock()
 	switch {
+	case restarting:
+		status.State = "restarting"
 	case !stopping.IsZero():
 		status.State = "stopping"
 		if time.Since(stopping) >= 5*time.Second {
@@ -227,6 +281,14 @@ func probeOpenCode(ctx context.Context) (state, detail string) {
 }
 
 func (s *openCodeService) handle(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		if err := s.restart(); err != nil {
+			fail(w, http.StatusConflict, err.Error())
+			return
+		}
+		jsonResponse(w, http.StatusOK, openCodeStatus{Enabled: true, State: "restarting"})
+		return
+	}
 	if r.Method == http.MethodPut {
 		var input struct{ Enabled *bool }
 		if readJSON(w, r, &input, 1024) != nil || input.Enabled == nil {

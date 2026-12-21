@@ -88,17 +88,11 @@ func (s *workerSettings) apply(ctx context.Context, snapshot settingsSnapshot) e
 		}
 	}
 	config["providers"] = providers
-	config["instructions"] = []string{filepath.Join(s.dir, "AGENTS.md")}
 	raw, err := json.MarshalIndent(config, "", "  ")
 	if err != nil {
 		return err
 	}
-	changed, err := writeManaged(filepath.Join(s.dir, "AGENTS.md"), []byte(snapshot.agentsMarkdown()))
-	if err != nil {
-		return err
-	}
-	s.needsReload = s.needsReload || changed
-	changed, err = writeManaged(filepath.Join(s.dir, "opencode.json"), raw)
+	changed, err := writeManaged(filepath.Join(s.dir, "opencode.json"), raw)
 	if err != nil {
 		return err
 	}

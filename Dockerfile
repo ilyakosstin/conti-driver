@@ -53,6 +53,8 @@ COPY --from=frontend /build/dist /srv/www
 ENV WEB_DIST=/srv/www \
     OPENCODE_CONFIG=/var/lib/conti-opencode/opencode.json
 COPY deploy/worker.sh /usr/local/bin/conti-worker
+COPY --chmod=0755 deploy/agent-instructions.sh /usr/local/bin/conti-agent-instructions
+COPY opencode-instructions/ /etc/conti/instructions/
 COPY --chmod=0755 deploy/github-cli.sh /usr/local/bin/gh
 COPY deploy/opencode.json deploy/routerai.json /etc/conti/
 WORKDIR /workspace

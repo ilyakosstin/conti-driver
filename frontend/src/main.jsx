@@ -198,6 +198,7 @@ const openCodeLabels = {
   disabled: 'выключен',
   starting: 'запускается',
   stopping: 'останавливается',
+  restarting: 'перезагружается',
   failed: 'завершился с ошибкой',
   unavailable: 'недоступен',
   unknown: 'недоступен',
@@ -208,11 +209,13 @@ function OpenCodeControls({ space, base, onChange, report }) {
   const state = space?.openCodeState;
   const [detailsOpen, setDetailsOpen] = useState(() => location.hash === '#opencode-details');
 
-  async function toggle(enabled) {
+  const locked = busy || !state || ['unknown', 'stopping', 'restarting'].includes(state);
+
+  async function change(path, method, body) {
     setBusy(true);
     report('');
     try {
-      onChange(await api(base + '/opencode', 'PUT', { enabled }));
+      onChange(await api(base + path, method, body));
     } catch (error) {
       report(error.message);
     } finally {
@@ -226,10 +229,12 @@ function OpenCodeControls({ space, base, onChange, report }) {
       <label className="service-switch">
         <input type="checkbox" role="switch" aria-label="Включить OpenCode"
           checked={!!space?.openCodeEnabled}
-          disabled={busy || !state || state === 'unknown' || state === 'stopping'}
-          onChange={event => toggle(event.target.checked)} />
+          disabled={locked}
+          onChange={event => change('/opencode', 'PUT', { enabled: event.target.checked })} />
         Включён
       </label>
+      <button type="button" className="small" disabled={locked || !space?.openCodeEnabled}
+        onClick={() => change('/opencode/restart', 'POST')}>Перезагрузить OpenCode</button>
       <Status ok={space?.runner}>Исполнитель {space ? space.runner ? 'доступен' : 'недоступен' : 'проверяется'}</Status>
     </div>
     {space?.openCodeDetail && <details id="opencode-details" className="service-details" open={detailsOpen}
@@ -238,6 +243,89 @@ function OpenCodeControls({ space, base, onChange, report }) {
       <p>{space.openCodeDetail}</p>
     </details>}
   </>;
+}
+
+const dockerActions = {
+  restart: 'Перезапустить Docker-контейнер',
+  rebuild: 'Пересобрать Docker-контейнер',
+};
+
+const dockerProgress = {
+  building: 'Собирается новый образ…',
+  restarting: 'Контейнер перезапускается…',
+  recreating: 'Контейнер пересоздаётся. Проверяем готовность…',
+  checking: 'Проверяем готовность контейнера…',
+};
+
+const dockerFailures = {
+  building: 'Сборка образа завершилась ошибкой. Текущий контейнер продолжает работать.',
+  restarting: 'Не удалось перезапустить контейнер.',
+  recreating: 'Не удалось пересоздать контейнер или дождаться его готовности.',
+  checking: 'Контейнер не прошёл проверку готовности после перезапуска.',
+  interrupted: 'Контроллер остановился во время операции Docker.',
+};
+
+function DockerControls() {
+  const [status, setStatus] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    if (busy) return;
+    let alive = true;
+    let timer;
+    async function read() {
+      try {
+        const current = await api('/docker');
+        if (alive) setStatus(current);
+        if (current.state === 'disabled') return;
+      } catch {
+        if (alive) setStatus(previous => previous?.state in dockerProgress ? previous : null);
+      }
+      if (alive) timer = setTimeout(read, 2000);
+    }
+    read();
+    return () => { alive = false; clearTimeout(timer); };
+  }, [busy]);
+
+  async function perform(action) {
+    if (action === 'rebuild' && !window.confirm(
+      'Docker-контейнер будет пересоздан. Текущие задачи прервутся, установленные вручную системные пакеты могут исчезнуть. После пересборки потребуется снова войти в панель. Продолжить?'
+    )) return;
+    setBusy(true);
+    setError('');
+    try {
+      setStatus(await api('/docker/' + action, 'POST'));
+    } catch (problem) {
+      setError(problem.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const progress = dockerProgress[status?.state];
+  const result = status?.state === 'succeeded' ?
+    status.action === 'rebuild' ? 'Контейнер пересобран и готов.' : 'Контейнер перезапущен и готов.' :
+    status?.state === 'failed' ? dockerFailures[status.failure] || 'Операция Docker завершилась ошибкой.' : '';
+  return <section className="panel block">
+    <h2>Docker-контейнер</h2>
+    <div className="actions">
+      {Object.entries(dockerActions).map(([action, label]) => <button key={action} type="button"
+        disabled={busy || !status || status.state === 'disabled' || !!progress}
+        onClick={() => perform(action)}>{label}</button>)}
+    </div>
+    <p role="status">{progress || result || (status?.state === 'disabled' ? 'Управление Docker не настроено.' :
+      !status ? 'Проверяем доступность контроллера Docker…' : '')}</p>
+    {error && <p role="alert" className="error">{error}</p>}
+  </section>;
+}
+
+function OpenAIStatus({ result }) {
+  const labels = {
+    reachable: 'API OpenAI доступен (HTTP 401)',
+    network_error: 'API OpenAI · ошибка соединения',
+    api_error: `API OpenAI · ответ HTTP ${result?.httpStatus}`,
+  };
+  return <Status ok={result?.state === 'reachable'}>{labels[result?.state] || 'API OpenAI · ждём первой проверки'}</Status>;
 }
 
 function Dashboard({ user, onLogout }) {
@@ -363,6 +451,7 @@ function Dashboard({ user, onLogout }) {
             setSpaces(previous => previous.map(item => item.id === space.id ? { ...item, ...status } : item));
             setSpaceRefresh(value => value + 1);
           }} />
+          <div className="services"><OpenAIStatus result={space?.openAI} /></div>
         </div>
         {space?.openCode && <a className="primary link-button" href={space.webUrl} target="_blank" rel="noopener noreferrer">Открыть OpenCode <span aria-hidden="true">↗</span></a>}
       </section>
@@ -386,9 +475,9 @@ function Dashboard({ user, onLogout }) {
           {space?.openCode && <SessionCleanup base={base} report={setProblem} />}
         </div>
         <div className="stack">
-          <section className="panel block">
+          <DockerControls />
+          {pending.length > 0 && <section className="panel block">
             <h2>Согласования Git</h2>
-            {!pending.length && <p className="muted">Нет запросов на подтверждение.</p>}
             {pushes.length > 0 && <ul className="records">
               {pushes.map(record => <li className="record" key={record.id}>
                 <button className="record-link" aria-pressed={record.id === id} onClick={() => setID(record.id)}>
@@ -403,7 +492,7 @@ function Dashboard({ user, onLogout }) {
                 </div>}
               </li>)}
             </ul>}
-          </section>
+          </section>}
           <section className="panel block">
             <h2>История запусков</h2>
             {!runs.length && <p className="muted">Команды ещё не запускались.</p>}

@@ -30,9 +30,16 @@ install -d -o root -g conti -m 0750 "$managed" "$managed/keys"
 if [[ ! -f "$managed/opencode.json" ]]; then
     install -o root -g conti -m 0640 /etc/conti/opencode.json "$managed/opencode.json"
 fi
-if [[ ! -f "$managed/AGENTS.md" ]]; then
-    install -o root -g conti -m 0640 /dev/null "$managed/AGENTS.md"
+if jq -e --arg legacy "$managed/AGENTS.md" 'any(.instructions[]?; . == $legacy)' "$managed/opencode.json" >/dev/null; then
+    updated=$(mktemp "$managed/.opencode.XXXXXX")
+    jq --arg legacy "$managed/AGENTS.md" '.instructions |= map(select(. != $legacy))' "$managed/opencode.json" > "$updated"
+    chown root:conti "$updated"
+    chmod 0640 "$updated"
+    mv -fT -- "$updated" "$managed/opencode.json"
 fi
+
+HOME=/root /usr/local/bin/conti-agent-instructions
+setpriv --reuid=conti --regid=conti --init-groups -- env HOME=/home/conti /usr/local/bin/conti-agent-instructions
 
 setpriv --reuid=conti-web --regid=conti-web --init-groups -- conti &
 gateway_pid=$!

@@ -1,6 +1,80 @@
 import React, { useEffect, useState } from 'react';
 
 const labels = { beta: 'OpenCode' };
+const happSubscriptions = { egor: 'Egor', v2: 'V2' };
+
+function HappSettings({ api }) {
+  const [status, setStatus] = useState(null);
+  const [selection, setSelection] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const pending = status?.switching || status === null;
+
+  useEffect(() => {
+    if (!pending) return;
+    let active = true;
+    let timer;
+    async function refresh() {
+      try {
+        const data = await api('/happ');
+        if (!active) return;
+        setStatus(data);
+        setSelection(data.active);
+        if (data.switching) timer = setTimeout(refresh, 2000);
+      } catch (problem) {
+        if (active) {
+          setError(problem.message);
+          timer = setTimeout(refresh, 5000);
+        }
+      }
+    }
+    refresh();
+    return () => { active = false; clearTimeout(timer); };
+  }, [api, pending]);
+
+  async function switchSubscription(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      const data = await api('/happ', 'PUT', { subscription: selection });
+      setStatus(data);
+      setSelection(data.active);
+    } catch (problem) {
+      setError(problem.message);
+      try {
+        const data = await api('/happ');
+        setStatus(data);
+        if (data.switching) setSelection(data.active);
+      } catch {
+        // Keep the switching error and the last known status.
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (status?.available === false) return null;
+
+  const switching = busy || status?.switching;
+  return <section className="panel block">
+    <h2>Подписка Happ</h2>
+    {error && <p role="alert" className="error">{error}</p>}
+    {!status && !error && <p role="status">Проверяем состояние Happ…</p>}
+    {status && <form onSubmit={switchSubscription}>
+      <p role="status">{switching ? 'Переключаем подписку…' :
+        `${happSubscriptions[status.active] || 'Подписка не определена'} · ${status.connected ? 'Прокси подключён' : 'Прокси отключён'}`}</p>
+      <div className="actions">
+        <label>Подписка <select value={selection} disabled={switching} onChange={event => setSelection(event.target.value)}>
+          <option value="" disabled>Выберите подписку</option>
+          {Object.entries(happSubscriptions).map(([id, name]) => <option value={id} key={id}>{name}</option>)}
+        </select></label>
+        <button type="submit" className="primary"
+          disabled={switching || !selection || (selection === status.active && status.connected)}>Переключить</button>
+      </div>
+    </form>}
+  </section>;
+}
 
 function newModel() {
   return {
@@ -105,8 +179,6 @@ function ProviderEditor({ provider, index, change, remove }) {
 
 export default function Settings({ api }) {
   const [revision, setRevision] = useState(null);
-  const [instructions, setInstructions] = useState({ personality: '', data: '' });
-  const [contiGitHub, setContiGitHub] = useState('');
   const [providers, setProviders] = useState([]);
   const [sync, setSync] = useState([]);
   const [busy, setBusy] = useState(false);
@@ -124,8 +196,6 @@ export default function Settings({ api }) {
         if (!loaded) {
           loaded = true;
           setRevision(data.revision);
-          setInstructions(data.instructions || { personality: '', data: data.agents || '' });
-          setContiGitHub(data.contiGitHub || '');
           setProviders(editable(data.providers));
           setError('');
         }
@@ -144,11 +214,6 @@ export default function Settings({ api }) {
     setProviders(items => items.map(item => item.key === key ? { ...item, [field]: value } : item));
   }
 
-  function changeInstructions(field, value) {
-    setInstructions(current => ({ ...current, [field]: value }));
-    setSaved(false);
-  }
-
   async function save(event) {
     event.preventDefault();
     setBusy(true);
@@ -156,7 +221,7 @@ export default function Settings({ api }) {
     setSaved(false);
     try {
       const payload = providers.map(({ key, models, ...provider }) => ({ ...provider, models: models.map(modelPayload) }));
-      const data = await api('/settings', 'PUT', { revision, instructions, providers: payload });
+      const data = await api('/settings', 'PUT', { revision, providers: payload });
       setRevision(data.revision);
       setSync(data.sync || []);
       setProviders(editable(data.providers));
@@ -170,22 +235,11 @@ export default function Settings({ api }) {
 
   return <main className="dashboard settings-page">
     <h1>Настройки пользователя</h1>
+    <HappSettings api={api} />
     {error && <p role="alert" className="error">{error}</p>}
     {revision === null ? <p>Загружаем настройки…</p> : <form onSubmit={save} className="settings-form">
       <fieldset disabled={busy}>
-        <section className="panel block settings-instructions">
-          <h2>AGENTS.md</h2>
-          <label htmlFor="agents-personality">personality</label>
-          <textarea id="agents-personality" rows="5" value={instructions.personality} spellCheck="false"
-            placeholder="Характер агента и стиль общения"
-            onChange={event => changeInstructions('personality', event.target.value)} />
-          <label htmlFor="agents-data">data</label>
-          <textarea id="agents-data" rows="5" value={instructions.data} spellCheck="false"
-            placeholder="Ссылки на задачи и другие рабочие данные"
-            onChange={event => changeInstructions('data', event.target.value)} />
-          <label htmlFor="agents-github">conti-github</label>
-          <textarea id="agents-github" rows="5" value={contiGitHub} readOnly />
-        </section>
+        <p>Инструкции OpenCode загружаются из файлов <code>opencode-instructions/*.md</code>.</p>
         <div className="section-head settings-heading">
           <h2>Провайдеры OpenAI-совместимого API</h2>
           <button type="button" onClick={() => { setProviders(items => [...items, newProvider()]); setSaved(false); }}>

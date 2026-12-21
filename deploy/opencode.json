@@ -1,8 +1,5 @@
 {
   "autoupdate": false,
-  "instructions": [
-    "/var/lib/conti-opencode/AGENTS.md"
-  ],
   "permissions": [
     {
       "action": "shell",

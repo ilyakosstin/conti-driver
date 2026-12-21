@@ -56,6 +56,11 @@ func TestSettingsPersistKeysWithoutExposingThem(t *testing.T) {
 		`"agents":"# Workflow"`, `"instructions":{"personality":"Спокойный","data":"https://tasks.example"}`,
 	).Replace(edit)
 	put(update, 200)
+	providersOnly := strings.NewReplacer(
+		`"revision":1,`, `"revision":3,`,
+		`"agents":"# Workflow",`, "",
+	).Replace(edit)
+	put(providersOnly, 200)
 	if err := store.db.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +75,7 @@ func TestSettingsPersistKeysWithoutExposingThem(t *testing.T) {
 	}
 	if len(snapshot.Providers) != 1 || snapshot.Providers[0].APIKey != "secret-test-key" ||
 		snapshot.agentInstructions() != (agentInstructions{"Спокойный", "https://tasks.example"}) ||
-		snapshot.Agents != "" || snapshot.Revision != 3 {
+		snapshot.Agents != "" || snapshot.Revision != 4 {
 		t.Fatal("settings were not restored with their key and revision")
 	}
 	want := "# personality\n\nСпокойный\n\n# data\n\nhttps://tasks.example\n\n# conti-github\n\n" + contiGitHubInstructions + "\n"

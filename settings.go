@@ -276,8 +276,11 @@ func (s *settingsStore) handle(w http.ResponseWriter, r *http.Request) {
 		s.public(w, snapshot)
 		return
 	}
-	var next settingsSnapshot
-	if readJSON(w, r, &next, settingsLimit) != nil {
+	var input struct {
+		settingsSnapshot
+		LegacyAgents *string `json:"agents"`
+	}
+	if readJSON(w, r, &input, settingsLimit) != nil {
 		fail(w, 400, "Некорректные данные настроек")
 		return
 	}
@@ -291,6 +294,12 @@ func (s *settingsStore) handle(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		fail(w, 500, "Не удалось прочитать настройки")
 		return
+	}
+	next := input.settingsSnapshot
+	if input.LegacyAgents != nil {
+		next.Agents = *input.LegacyAgents
+	} else if next.Instructions == nil {
+		next.Instructions, next.Agents = current.Instructions, current.Agents
 	}
 	if current.Revision != next.Revision {
 		fail(w, 409, "Настройки изменились в другой вкладке. Откройте их заново")

@@ -1,0 +1,6 @@
+services:
+  conti:
+    environment:
+      DOCKER_CONTROL_SOCKET: /run/conti-docker-control/controller.sock
+    volumes:
+      - /run/conti-docker-control:/run/conti-docker-control:ro

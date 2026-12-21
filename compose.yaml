@@ -39,6 +39,7 @@ services:
       - beta-root:/root
       - beta-runs:/var/lib/conti
       - ./local/beta-remotes.json:/etc/conti/remotes.json:ro
+      - ./opencode-instructions:/etc/conti/instructions:ro
     healthcheck:
       test:
         - CMD-SHELL

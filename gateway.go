@@ -36,6 +36,9 @@ type jwtClaims struct {
 
 type auth struct {
 	settings *settingsStore
+	happ     *http.Client
+	docker   *http.Client
+	openAI   openAIMonitor
 	key      []byte
 	login    string
 	password string
@@ -158,6 +161,10 @@ func workspaceOpenCodeStatus(ctx context.Context, space workspace) (openCodeStat
 func panel(a *auth, workspaces []workspace, dist string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/login", a.loginHandler)
+	mux.HandleFunc("GET /api/happ", a.handleHapp)
+	mux.HandleFunc("PUT /api/happ", a.handleHapp)
+	mux.HandleFunc("GET /api/docker", a.handleDocker)
+	mux.HandleFunc("POST /api/docker/{action}", a.handleDocker)
 	if a.settings != nil {
 		mux.HandleFunc("GET /api/settings", a.settings.handle)
 		mux.HandleFunc("PUT /api/settings", a.settings.handle)
@@ -177,12 +184,14 @@ func panel(a *auth, workspaces []workspace, dist string) http.Handler {
 		type status struct {
 			workspace
 			openCodeStatus
-			Runner bool `json:"runner"`
+			Runner bool         `json:"runner"`
+			OpenAI openAIStatus `json:"openAI"`
 		}
 		statuses := make([]status, len(workspaces))
 		var group sync.WaitGroup
 		for i, space := range workspaces {
 			statuses[i].workspace = space
+			statuses[i].OpenAI = a.openAI.status()
 			group.Add(1)
 			go func() {
 				defer group.Done()
@@ -228,7 +237,9 @@ func panel(a *auth, workspaces []workspace, dist string) http.Handler {
 
 func forwardRunner(w http.ResponseWriter, r *http.Request, space workspace) {
 	path := r.PathValue("path")
-	if (path != "opencode" || r.Method != http.MethodPut) && !strings.HasPrefix(path, "runs") && !strings.HasPrefix(path, "pushes") {
+	opencodeAction := (path == "opencode" && r.Method == http.MethodPut) ||
+		(path == "opencode/restart" && r.Method == http.MethodPost)
+	if !opencodeAction && !strings.HasPrefix(path, "runs") && !strings.HasPrefix(path, "pushes") {
 		fail(w, http.StatusNotFound, "Маршрут не найден")
 		return
 	}
@@ -334,6 +345,13 @@ func runGateway() error {
 	}
 	a := &auth{key: key, login: os.Getenv("BETA_LOGIN"), password: os.Getenv("BETA_PASSWORD"),
 		secure: scheme == "https", sessions: make(map[string]int64)}
+	if socket := os.Getenv("HAPP_CONTROL_SOCKET"); socket != "" {
+		a.happ = unixClient(socket)
+		a.happ.Timeout = 150 * time.Second
+	}
+	if socket := os.Getenv("DOCKER_CONTROL_SOCKET"); socket != "" {
+		a.docker = unixClient(socket)
+	}
 	dist := env("WEB_DIST", "frontend/dist")
 	if _, err := os.Stat(filepath.Join(dist, "index.html")); err != nil {
 		return err
@@ -365,6 +383,9 @@ func runGateway() error {
 	}
 	a.settings = settings
 	go settings.sync(spaces)
+	monitorContext, stopMonitor := context.WithCancel(context.Background())
+	defer stopMonitor()
+	go a.openAI.run(monitorContext)
 	listeners := []struct {
 		address, origin string
 		handler         http.Handler

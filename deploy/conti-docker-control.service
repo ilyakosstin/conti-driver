@@ -1,0 +1,18 @@
+[Unit]
+Description=Conti Driver Docker lifecycle controller
+Requires=docker.service
+After=docker.service
+
+[Service]
+WorkingDirectory=/opt/conti-driver
+ExecStart=/usr/local/libexec/conti-docker-control
+RuntimeDirectory=conti-docker-control
+RuntimeDirectoryPreserve=yes
+StateDirectory=conti-docker-control
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=3s
+
+[Install]
+WantedBy=multi-user.target

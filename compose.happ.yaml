@@ -1,0 +1,6 @@
+services:
+  conti:
+    environment:
+      HAPP_CONTROL_SOCKET: /run/conti-happ-control/controller.sock
+    volumes:
+      - /run/conti-happ-control:/run/conti-happ-control:ro

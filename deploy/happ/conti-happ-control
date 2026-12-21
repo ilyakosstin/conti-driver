@@ -1,0 +1,366 @@
+#!/usr/bin/python3
+import http.server
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import socketserver
+import sqlite3
+import struct
+import subprocess
+import tempfile
+import threading
+import time
+from urllib.parse import urlsplit
+
+
+HOME = Path("/var/lib/conti-happ")
+STATE = Path("/var/lib/conti-happ-control")
+SOCKET = Path("/run/conti-happ-control/controller.sock")
+LINKS = Path("/etc/conti-happ-subscriptions")
+ACTIVE = STATE / "active"
+ROLLBACK = STATE / "rollback"
+PREFERENCES = HOME / ".config/Happ.conf"
+DATABASE = HOME / ".config/Happ/subs.db"
+DATABASE_FILES = (
+    DATABASE, Path(str(DATABASE) + "-wal"),
+    Path(str(DATABASE) + "-shm"), Path(str(DATABASE) + "-journal"),
+)
+PROFILE_FILES = (PREFERENCES, HOME / ".config/Happ/routing.json", *DATABASE_FILES)
+SUBSCRIPTIONS = {"egor", "v2"}
+GATEWAY_UID = 10001
+HAPP = "conti-happ.service"
+EGRESS = "conti-happ-egress.service"
+CONTROL = threading.Lock()
+
+
+def run(*args, timeout=25, env=None):
+    return subprocess.check_output(
+        args, stderr=subprocess.DEVNULL, env=env, text=True, timeout=timeout,
+    )
+
+
+def wait_for(check, seconds):
+    deadline = time.monotonic() + seconds
+    while True:
+        result = check()
+        if result or time.monotonic() >= deadline:
+            return result
+        time.sleep(0.5)
+
+
+def connected():
+    try:
+        with socket.create_connection(("127.0.0.1", 10808), timeout=0.5) as proxy:
+            proxy.settimeout(0.5)
+            proxy.sendall(b"\x05\x01\x00")
+            return proxy.recv(2) == b"\x05\x00"
+    except OSError:
+        return False
+
+
+def route_works():
+    try:
+        return run(
+            "curl", "--silent", "--noproxy", "", "--proxy",
+            "socks5h://127.0.0.1:10808", "--max-time", "5",
+            "--output", "/dev/null", "--write-out", "%{http_code}",
+            "https://api.openai.com/v1/models", timeout=6,
+        ) in {"200", "401"}
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def happ_environment():
+    try:
+        for pid in run("pgrep", "-u", "conti-happ", "-x", "happ").splitlines():
+            env = dict(item.decode().split("=", 1) for item in
+                       Path(f"/proc/{pid}/environ").read_bytes().split(b"\0") if b"=" in item)
+            if env.get("HOME") == str(HOME) and env.get("DISPLAY") == ":94":
+                return env
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def happ_link(action):
+    env = wait_for(happ_environment, 15)
+    if not env:
+        raise RuntimeError("Happ session missing")
+    run("setpriv", "--reuid=conti-happ", "--regid=conti-happ", "--init-groups",
+        "/usr/bin/happ", action, timeout=15, env=env)
+
+
+def happ_log(invocation):
+    try:
+        return run("journalctl", "--no-pager", "-n", "25", "-o", "cat",
+                   "--grep=Server count|Response size",
+                   f"_SYSTEMD_INVOCATION_ID={invocation}", timeout=8)
+    except subprocess.SubprocessError:
+        return ""
+
+
+def start_happ():
+    run("systemctl", "start", HAPP, EGRESS)
+    return run("systemctl", "show", HAPP, "--property=InvocationID", "--value").strip()
+
+
+def connect_happ():
+    for _ in range(2):
+        if connected():
+            return
+        happ_link("happ://connect")
+        if wait_for(connected, 8):
+            return
+    raise RuntimeError("Happ did not open its SOCKS port")
+
+
+def has_subscription():
+    try:
+        with sqlite3.connect(f"file:{DATABASE}?mode=ro", uri=True, timeout=0.5) as db:
+            return db.execute("SELECT EXISTS(SELECT 1 FROM subscriptions)").fetchone()[0]
+    except sqlite3.Error:
+        return False
+
+
+def import_result(invocation):
+    log = happ_log(invocation)
+    if re.search(r"Server count [1-9]\d*", log) and has_subscription():
+        return "ready"
+    if "Response size: 0 bytes" in log:
+        return "empty"
+    return None
+
+
+def link_for(subscription):
+    source = LINKS / f"happ-subscription-{subscription}.url"
+    if source.stat().st_size > 4096:
+        raise ValueError("Invalid subscription file")
+    link = source.read_text().strip()
+    parsed = urlsplit(link)
+    if parsed.scheme != "https" or not parsed.hostname or any(char.isspace() for char in link):
+        raise ValueError("Invalid subscription URL")
+    return link
+
+
+def active_subscription():
+    try:
+        value = ACTIVE.read_text().strip()
+    except FileNotFoundError:
+        return ""
+    return value if value in SUBSCRIPTIONS else ""
+
+
+def set_active(subscription):
+    temp = ACTIVE.with_suffix(".tmp")
+    temp.write_text(subscription + "\n")
+    temp.replace(ACTIVE)
+
+
+def copy_profile(source, target):
+    info = source.stat()
+    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as out:
+        temp = Path(out.name)
+        try:
+            with source.open("rb") as original:
+                shutil.copyfileobj(original, out)
+            os.fchmod(out.fileno(), info.st_mode & 0o777)
+            os.fchown(out.fileno(), info.st_uid, info.st_gid)
+            out.flush()
+            temp.replace(target)
+        finally:
+            temp.unlink(missing_ok=True)
+
+
+def save_profile(was_connected):
+    snapshot = STATE / "snapshot"
+    shutil.rmtree(snapshot, ignore_errors=True)
+    snapshot.mkdir()
+    for path in PROFILE_FILES:
+        if path.exists():
+            copy_profile(path, snapshot / path.name)
+    (snapshot / "status.json").write_text(json.dumps({
+        "active": active_subscription(), "connected": was_connected,
+    }))
+    snapshot.rename(ROLLBACK)
+
+
+def finish_transaction():
+    retired = STATE / "retired"
+    shutil.rmtree(retired, ignore_errors=True)
+    ROLLBACK.rename(retired)
+    shutil.rmtree(retired, ignore_errors=True)
+
+
+def restore_profile():
+    previous = json.loads((ROLLBACK / "status.json").read_text())
+    run("systemctl", "stop", EGRESS, HAPP)
+    for path in PROFILE_FILES:
+        saved = ROLLBACK / path.name
+        if saved.exists():
+            copy_profile(saved, path)
+        else:
+            path.unlink(missing_ok=True)
+    start_happ()
+    if previous["connected"] and not wait_for(connected, 8):
+        connect_happ()
+    set_active(previous["active"])
+    finish_transaction()
+
+
+def clear_subscription_database():
+    for path in DATABASE_FILES:
+        path.unlink(missing_ok=True)
+    if PREFERENCES.is_file():
+        # A fresh subscription must never reuse the previous server selection.
+        original = PREFERENCES.read_text()
+        info = PREFERENCES.stat()
+        cleaned = "".join(
+            line for line in original.splitlines(keepends=True)
+            if not line.startswith(("lastServer", "lastSubscription"))
+        )
+        with tempfile.NamedTemporaryFile(mode="w", dir=PREFERENCES.parent, delete=False) as temp:
+            try:
+                temp.write(cleaned)
+                temp.flush()
+                os.fchmod(temp.fileno(), info.st_mode & 0o777)
+                os.fchown(temp.fileno(), info.st_uid, info.st_gid)
+                Path(temp.name).replace(PREFERENCES)
+            finally:
+                Path(temp.name).unlink(missing_ok=True)
+
+
+def switch_subscription(subscription):
+    try:
+        link = link_for(subscription)
+        run("systemctl", "is-active", HAPP, EGRESS, timeout=4)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 503
+
+    phase = "backup"
+    failure = 424
+    try:
+        was_connected = connected()
+        run("systemctl", "stop", EGRESS, HAPP)
+        save_profile(was_connected)
+        phase = "import"
+        clear_subscription_database()
+        invocation = start_happ()
+        # A fresh profile can start hidden. Open the window before sending the import.
+        result = None
+        for _ in range(2):
+            happ_link("happ://open")
+            happ_link("happ://add/" + link)
+            result = wait_for(lambda: import_result(invocation), 18)
+            if result:
+                break
+        if result == "empty":
+            failure = 422
+            raise RuntimeError("Subscription response was empty")
+        if result != "ready":
+            raise RuntimeError("Subscription import did not produce a database entry")
+        phase = "connect"
+        connect_happ()
+        if not wait_for(route_works, 12):
+            raise RuntimeError("New subscription could not reach the API through SOCKS")
+        set_active(subscription)
+        finish_transaction()
+        return 200
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        # Some Happ errors include the subscription link in the command arguments.
+        detail = error.cmd[0] if isinstance(error, subprocess.SubprocessError) else type(error).__name__
+        print(f"Happ switch failed in {phase} ({detail})", flush=True)
+        try:
+            if ROLLBACK.exists():
+                restore_profile()
+            else:
+                run("systemctl", "start", HAPP, EGRESS)
+        except (OSError, RuntimeError, subprocess.SubprocessError) as recovery:
+            print(f"Happ recovery failed ({type(recovery).__name__})", flush=True)
+            set_active("")
+            return 500
+        return failure
+
+
+class Controller(http.server.BaseHTTPRequestHandler):
+    def setup(self):
+        self.request.settimeout(4)
+        super().setup()
+
+    def log_message(self, *_):
+        pass
+
+    def respond(self, code, payload=None):
+        data = json.dumps(payload or {}).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def authorized(self):
+        _, uid, _ = struct.unpack("3i", self.connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+        if uid not in (0, GATEWAY_UID):
+            self.respond(403)
+            return False
+        if self.path != "/subscription":
+            self.respond(404)
+            return False
+        return True
+
+    def status(self):
+        return {
+            "available": True, "active": active_subscription(),
+            "connected": connected(), "switching": CONTROL.locked(),
+        }
+
+    def do_GET(self):
+        if self.authorized():
+            self.respond(200, self.status())
+
+    def do_PUT(self):
+        if not self.authorized():
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 256:
+                raise ValueError("Invalid request length")
+            subscription = json.loads(self.rfile.read(length))["subscription"]
+            if not isinstance(subscription, str) or subscription not in SUBSCRIPTIONS:
+                raise ValueError("Unknown subscription")
+        except (ValueError, KeyError, TypeError):
+            self.respond(400)
+            return
+        if not CONTROL.acquire(blocking=False):
+            self.respond(409)
+            return
+        try:
+            if ROLLBACK.exists():
+                try:
+                    restore_profile()
+                except (OSError, RuntimeError, subprocess.SubprocessError):
+                    self.respond(500)
+                    return
+            code = 200 if active_subscription() == subscription and connected() else switch_subscription(subscription)
+        finally:
+            CONTROL.release()
+        self.respond(code, self.status() if code == 200 else None)
+
+
+class Server(socketserver.ThreadingUnixStreamServer):
+    daemon_threads = True
+
+
+if __name__ == "__main__":
+    if ROLLBACK.exists():
+        try:
+            restore_profile()
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            print(f"Happ recovery on startup failed ({type(error).__name__})", flush=True)
+    SOCKET.unlink(missing_ok=True)
+    with Server(str(SOCKET), Controller) as server:
+        os.chown(SOCKET, GATEWAY_UID, -1)
+        SOCKET.chmod(0o600)
+        server.serve_forever()

@@ -1,0 +1,16 @@
+[Unit]
+Description=Conti Driver subscription controller for Happ
+After=conti-happ.service conti-happ-egress.service
+
+[Service]
+ExecStart=/usr/local/libexec/conti-happ-control
+RuntimeDirectory=conti-happ-control
+RuntimeDirectoryPreserve=yes
+StateDirectory=conti-happ-control
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=3s
+
+[Install]
+WantedBy=multi-user.target

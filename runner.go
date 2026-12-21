@@ -394,6 +394,7 @@ func (j *journal) handler() http.Handler {
 	if j.opencode != nil {
 		mux.HandleFunc("GET /opencode", j.opencode.handle)
 		mux.HandleFunc("PUT /opencode", j.opencode.handle)
+		mux.HandleFunc("POST /opencode/restart", j.opencode.handle)
 	}
 	mux.HandleFunc("GET /runs", func(w http.ResponseWriter, _ *http.Request) { j.list(w, false) })
 	mux.HandleFunc("POST /runs", j.startManual)
@@ -461,6 +462,7 @@ func runWorker() error {
 			waiting = append(waiting, active.done)
 		}
 		j.mu.Unlock()
+		j.opencode.close()
 		for _, done := range waiting {
 			<-done
 		}
